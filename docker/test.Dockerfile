@@ -1,4 +1,4 @@
-# Linux image for the combined ML, media, WebRTC and SFU build profile and the
+# Linux image for the combined ML, media, WebRTC, SFU and MoQ build profile and the
 # sfu/ project. The Elixir and OTP versions match mise.toml. scripts/docker-test.sh
 # builds it and keeps deps, _build and tool caches in named volumes, so the host
 # checkout and its macOS builds are never touched.
@@ -12,10 +12,16 @@ RUN apt-get update \
     build-essential ca-certificates curl ffmpeg git pkg-config libssl-dev portaudio19-dev \
   && rm -rf /var/lib/apt/lists/*
 
-# sfu/: ex_sctp (WebRTC data channels) is a Rust NIF. Same toolchain as mise.toml.
+# Rust NIFs: ex_sctp (sfu/, WebRTC data channels) and ex_moq (lib_moq). Same
+# toolchain as mise.toml.
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
   | sh -s -- -y --profile minimal --default-toolchain 1.100.0
 ENV PATH=/root/.cargo/bin:$PATH
+
+# The relay for test/moq_test.exs. membrane_moq_plugin's CI uses this version,
+# which speaks ex_moq 0.2's protocol.
+RUN cargo install moq-relay --version 0.14.14 --locked \
+  && rm -rf /root/.cargo/registry /root/.cargo/git
 
 RUN mix local.hex --force && mix local.rebar --force
 
@@ -24,6 +30,7 @@ ENV MIX_ENV=test \
   AUDIOFLOW_MEDIA=1 \
   AUDIOFLOW_WEBRTC=1 \
   AUDIOFLOW_SFU=1 \
+  AUDIOFLOW_MOQ=1 \
   LANG=C.UTF-8
 
 WORKDIR /app

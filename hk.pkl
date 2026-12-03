@@ -84,7 +84,7 @@ local slow_steps = new Mapping<String, Step> {
     glob = elixir_glob
     check = "mix typecheck"
   }
-  // Every optional source directory (ML, media, WebRTC, SFU) in one build, typechecked
+  // Every optional source directory (ML, media, WebRTC, SFU, MoQ) in one build, typechecked
   // and tested in a Linux container with its own deps and _build volumes, so native
   // libraries do not depend on the host. Model tests stay excluded by
   // test/test_helper.exs. Needs a running Docker daemon.

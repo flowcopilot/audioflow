@@ -19,7 +19,7 @@ combination has its own build directory, so profiles do not overwrite each other
 
 The directory name is `core`, `ml`, `media` or `ml_media`, plus `_webrtc`,
 `_sfu` and `_moq` when those flags are set. Examples: `AUDIOFLOW_MEDIA=1` uses `_build/media`; ML and media together use
-`ml_media`; all four use `ml_media_webrtc_sfu`. A source file under a flagged
+`ml_media`; all five use `ml_media_webrtc_sfu_moq`. A source file under a flagged
 directory compiles only when its flag is set. Gate its tests the same way.
 
 ## Tests
@@ -63,10 +63,11 @@ directory. The root project does not compile them.
 
 ## All-profiles build in Docker
 
-`scripts/docker-test.sh` typechecks and tests the combined ML, media, WebRTC and
-SFU build in a Linux container (`docker/test.Dockerfile`, same Elixir and OTP as
-`mise.toml`). `deps`, `_build` and `tmp` live in named volumes per checkout, so
-host builds stay untouched. Pass a command to run something else in it, e.g.
+`scripts/docker-test.sh` typechecks and tests the combined ML, media, WebRTC,
+SFU and MoQ build in a Linux container (`docker/test.Dockerfile`, same Elixir and
+OTP as `mise.toml`). The image has `moq-relay`, so the MoQ relay tests run there.
+`deps`, `_build` and `tmp` live in named volumes per checkout, so host builds stay
+untouched. Pass a command to run something else in it, e.g.
 `scripts/docker-test.sh mix test test/webrtc_test.exs`. It needs a running Docker
 daemon.
 
