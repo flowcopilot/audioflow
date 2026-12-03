@@ -46,7 +46,10 @@ defmodule AudioFlow.Application do
     children =
       [
         {Finch, name: AudioFlow.HTTPClient, pools: %{default: http_pool()}},
-        {Task.Supervisor, name: AudioFlow.Tasks}
+        {Task.Supervisor, name: AudioFlow.Tasks},
+        # ReqLLM loads the LLMDB model catalog on the first model lookup, which
+        # takes seconds. Loading it at boot keeps that off the first turn.
+        Supervisor.child_spec({Task, &LLMDB.providers/0}, id: :model_catalog)
       ] ++
         Application.get_env(:audio_flow, :inference_children, []) ++
         [{DynamicSupervisor, name: AudioFlow.Sessions, strategy: :one_for_one}] ++ calls()

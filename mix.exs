@@ -68,6 +68,8 @@ defmodule AudioFlow.MixProject do
     [
       {:nimble_options, "~> 1.1"},
       {:req_llm, "~> 1.29.0"},
+      # The model catalog behind ReqLLM; AudioFlow.Application loads it at boot.
+      {:llm_db, "~> 2026.10.4"},
       {:finch, "~> 0.25.0"},
       {:mint_web_socket, "~> 1.0"},
       {:postgrex, "~> 0.22"},
