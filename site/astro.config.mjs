@@ -58,6 +58,7 @@ export default defineConfig({
             'docs/features/providers',
             'docs/features/transports',
             'docs/features/sfu',
+            'docs/features/moq',
             'docs/features/durable-calls',
             'docs/features/webrtc-avatars',
             'docs/features/input-processing',

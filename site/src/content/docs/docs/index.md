@@ -58,6 +58,7 @@ flag does not remove modules used by another build profile.
 | `AUDIOFLOW_ML=1` | Bumblebee, EXLA, Transmuter models | `lib_ml` |
 | `AUDIOFLOW_MEDIA=1` | Membrane audio and video | `lib_media` |
 | `AUDIOFLOW_WEBRTC=1` | ExWebRTC media output and the PCM bridge | `lib_webrtc` |
+| `AUDIOFLOW_MOQ=1` | Media over QUIC output and input through Membrane (needs `AUDIOFLOW_MEDIA=1`) | `lib_moq` |
 
 ## Status
 
