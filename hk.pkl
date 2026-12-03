@@ -9,6 +9,10 @@ local clean_git_env = "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_
 
 local elixir_glob = List("**/*.ex", "**/*.exs")
 
+// The test container. Steps that run in it rerun when it changes. A step with `dir`
+// only sees files under that directory, so container steps run from the root.
+local container_files = List("docker/**", "scripts/docker-test.sh")
+
 // ui/, sfu/ and examples/chat are separate Mix projects. Their formatter plugins and
 // tests need their own deps, so their steps run inside the project directory.
 // `test_env` is a prefix for the test command, such as "CHAT_PROFILE=demo ". With
@@ -22,10 +26,12 @@ local function subproject_steps(name: String, path: String, test_env: String, do
       check = "mix deps.get --check-locked > /dev/null && mix format --check-formatted"
     }
     ["\(name)-test"] {
-      dir = path
-      glob = elixir_glob
+      dir = if (docker) null else path
+      glob =
+        if (docker) List("\(path)/**/*.ex", "\(path)/**/*.exs", "\(path)/mix.lock") + container_files
+        else elixir_glob + List("mix.lock")
       check =
-        if (docker) clean_git_env + "../scripts/docker-test.sh --project \(path)"
+        if (docker) clean_git_env + "scripts/docker-test.sh --project \(path)"
         else clean_git_env + test_env + "mix deps.get --check-locked > /dev/null && " + test_env + "mix test"
       depends = List("\(name)-format")
     }
@@ -108,7 +114,7 @@ local slow_steps = new Mapping<String, Step> {
   // libraries do not depend on the host. Model tests stay excluded by
   // test/test_helper.exs. Needs a running Docker daemon.
   ["all-profiles-docker"] {
-    glob = elixir_glob
+    glob = elixir_glob + List("mix.lock") + container_files
     check = clean_git_env + "scripts/docker-test.sh"
   }
   ["mix-dialyzer"] {
@@ -121,7 +127,7 @@ local slow_steps = new Mapping<String, Step> {
     check = clean_git_env + "mix deps.audit && mix hex.audit"
   }
   ["mix-test"] {
-    glob = elixir_glob
+    glob = elixir_glob + List("mix.lock")
     check = clean_git_env + "mix test --warnings-as-errors test examples/avatar/server_test.exs"
     // Same MIX_ENV and build directory as mix-typecheck.
     depends = List("mix-typecheck")
@@ -136,21 +142,20 @@ local slow_steps = new Mapping<String, Step> {
   ...subproject_steps("sfu", "sfu", "", true)
   // livekit-client in headless Chromium and the Python SDK against the SFU.
   ["sfu-livekit-compat"] {
-    dir = "sfu"
-    glob = List("sfu/**")
+    glob = List("sfu/**") + container_files
     check =
-      clean_git_env + "../scripts/docker-test.sh --project sfu env MIX_ENV=dev sh -c "
+      clean_git_env + "scripts/docker-test.sh --project sfu env MIX_ENV=dev sh -c "
         + "'mix deps.get --check-locked > /dev/null && mix compile && compat/run.sh'"
     depends = List("sfu-test")
   }
   // Calls across the SFU and AudioFlow agents. The releases lock has only the core
   // and SFU deps of AudioFlow, so the other profiles are off.
   ["releases-test"] {
-    dir = "releases"
     glob = List("releases/**", "sfu/**", "lib/**", "lib_sfu/**", "mix.exs", "mix.lock")
+      + container_files
     check =
       clean_git_env
-        + "../scripts/docker-test.sh --project releases env AUDIOFLOW_ML=0 AUDIOFLOW_MEDIA=0 "
+        + "scripts/docker-test.sh --project releases env AUDIOFLOW_ML=0 AUDIOFLOW_MEDIA=0 "
         + "AUDIOFLOW_WEBRTC=0 AUDIOFLOW_MOQ=0 sh -c "
         + "'mix deps.get --check-locked > /dev/null && mix test'"
   }
