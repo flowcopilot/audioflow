@@ -14,9 +14,11 @@ combination has its own build directory, so profiles do not overwrite each other
 - `AUDIOFLOW_MEDIA=1`: `lib_media` (Membrane, PortAudio).
 - `AUDIOFLOW_WEBRTC=1`: `lib_webrtc` (ex_webrtc).
 - `AUDIOFLOW_SFU=1`: `lib_sfu` (BEAM SFU pieces).
+- `AUDIOFLOW_MOQ=1`: `lib_moq` (Media over QUIC through Membrane). Needs
+  `AUDIOFLOW_MEDIA=1`.
 
-The directory name is `core`, `ml`, `media` or `ml_media`, plus `_webrtc` and
-`_sfu` when those flags are set. Examples: `AUDIOFLOW_MEDIA=1` uses `_build/media`; ML and media together use
+The directory name is `core`, `ml`, `media` or `ml_media`, plus `_webrtc`,
+`_sfu` and `_moq` when those flags are set. Examples: `AUDIOFLOW_MEDIA=1` uses `_build/media`; ML and media together use
 `ml_media`; all four use `ml_media_webrtc_sfu`. A source file under a flagged
 directory compiles only when its flag is set. Gate its tests the same way.
 
@@ -35,6 +37,8 @@ directory compiles only when its flag is set. Gate its tests the same way.
   store), `AUDIOFLOW_PGVECTOR_URL` (`scripts/validate_pgvector.sh` starts a
   database), `AUDIOFLOW_SPEEX_EXECUTABLE`, `AUDIOFLOW_SMART_TURN_MODEL` and
   `AUDIOFLOW_SMART_TURN_PYTHON`.
+- MoQ relay tests (`test/moq_test.exs`, `AUDIOFLOW_MEDIA=1 AUDIOFLOW_MOQ=1`)
+  skip without a `moq-relay` binary on `PATH` or in `MOQ_RELAY`.
 - Add a regression test with each fix. Do not add tests whose only purpose is
   to show that removed code stays removed.
 

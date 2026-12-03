@@ -32,6 +32,7 @@ Optional parts compile only when their flag is set to `1` in the environment of
 - `AUDIOFLOW_MEDIA=1`: Membrane input and PortAudio output.
 - `AUDIOFLOW_WEBRTC=1`: WebRTC transport.
 - `AUDIOFLOW_SFU=1`: the BEAM SFU pieces.
+- `AUDIOFLOW_MOQ=1`: Media over QUIC through Membrane (with `AUDIOFLOW_MEDIA=1`).
 
 ```sh
 AUDIOFLOW_MEDIA=1 mix deps.get

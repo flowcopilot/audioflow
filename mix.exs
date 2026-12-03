@@ -48,7 +48,8 @@ defmodule AudioFlow.MixProject do
       if(enabled?("AUDIOFLOW_ML"), do: ["lib_ml"], else: []) ++
       if(enabled?("AUDIOFLOW_MEDIA"), do: ["lib_media"], else: []) ++
       if(enabled?("AUDIOFLOW_WEBRTC"), do: ["lib_webrtc"], else: []) ++
-      if(enabled?("AUDIOFLOW_SFU"), do: ["lib_sfu"], else: [])
+      if(enabled?("AUDIOFLOW_SFU"), do: ["lib_sfu"], else: []) ++
+      if(enabled?("AUDIOFLOW_MOQ"), do: ["lib_moq"], else: [])
   end
 
   defp deps do
@@ -95,6 +96,7 @@ defmodule AudioFlow.MixProject do
       ml ++
       if(enabled?("AUDIOFLOW_WEBRTC"), do: [{:ex_webrtc, "~> 0.18.0"}], else: []) ++
       sfu_deps() ++
+      moq_deps() ++
       if(enabled?("AUDIOFLOW_MEDIA"),
         do: [
           {:membrane_core, "~> 1.3"},
@@ -102,7 +104,9 @@ defmodule AudioFlow.MixProject do
           {:membrane_portaudio_plugin, "~> 0.19.4"},
           {:membrane_file_plugin, "~> 0.17.5"},
           {:membrane_mp4_plugin, "~> 0.37.0"},
-          {:membrane_h26x_plugin, "~> 0.11.4"},
+          # membrane_moq_plugin 0.3 asks for 0.10; it only uses the decoder
+          # configuration records, which 0.11 keeps.
+          {:membrane_h26x_plugin, "~> 0.11.4", override: enabled?("AUDIOFLOW_MOQ")},
           {:membrane_h264_ffmpeg_plugin, "~> 0.32.7"},
           {:membrane_ffmpeg_swscale_plugin, "~> 0.16.5"},
           {:membrane_raw_video_format, "~> 0.4.5"},
@@ -121,6 +125,22 @@ defmodule AudioFlow.MixProject do
       else: []
   end
 
+  # MoQ through Membrane: the plugin publishes and subscribes over a relay, and
+  # AudioFlow encodes and decodes Opus with the media profile.
+  defp moq_deps do
+    cond do
+      not enabled?("AUDIOFLOW_MOQ") ->
+        []
+
+      enabled?("AUDIOFLOW_MEDIA") ->
+        # ExMoQ.Test.Relay runs moq-relay under MuonTrap.
+        [{:membrane_moq_plugin, "~> 0.3.0"}, {:muontrap, "~> 1.8", only: :test}]
+
+      true ->
+        Mix.raise("AUDIOFLOW_MOQ=1 needs AUDIOFLOW_MEDIA=1")
+    end
+  end
+
   defp enabled?(name), do: System.get_env(name) == "1"
 
   defp profile do
@@ -134,6 +154,7 @@ defmodule AudioFlow.MixProject do
 
     base <>
       if(enabled?("AUDIOFLOW_WEBRTC"), do: "_webrtc", else: "") <>
-      if(enabled?("AUDIOFLOW_SFU"), do: "_sfu", else: "")
+      if(enabled?("AUDIOFLOW_SFU"), do: "_sfu", else: "") <>
+      if(enabled?("AUDIOFLOW_MOQ"), do: "_moq", else: "")
   end
 end

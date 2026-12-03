@@ -40,6 +40,7 @@ variables:
 | `AUDIOFLOW_MEDIA=1` | Membrane audio and video | `lib_media` |
 | `AUDIOFLOW_WEBRTC=1` | ExWebRTC media output and the PCM bridge | `lib_webrtc` |
 | `AUDIOFLOW_SFU=1` | Agents as SFU room participants, and durable calls | `lib_sfu` |
+| `AUDIOFLOW_MOQ=1` | Media over QUIC output and input through Membrane (needs `AUDIOFLOW_MEDIA=1`) | `lib_moq` |
 
 Core, ML, media, and combined ML/media builds use separate `_build` directories.
 Changing a feature flag does not remove modules used by another build profile.
