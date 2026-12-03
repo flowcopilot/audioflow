@@ -31,6 +31,25 @@ local function subproject_steps(name: String, path: String, test_env: String, do
     }
   }
 
+// The TypeScript example clients: unit tests, typecheck and production build.
+local function example_client_steps(name: String, path: String) =
+  new Mapping<String, Step> {
+    ["\(name)"] {
+      dir = path
+      glob = List("\(path)/**")
+      check = "npm ci --no-audit --no-fund && npm test && npm run typecheck && npm run build"
+    }
+  }
+
+// A subproject's assets: npm install and the esbuild/rolldown build. `extra` runs
+// before the build, such as JavaScript unit tests.
+local function assets_step(path: String, extra: String) =
+  new Step {
+    dir = path
+    glob = List("\(path)/assets/**", "\(path)/lib/**")
+    check = "npm --prefix assets ci --no-audit --no-fund && " + extra + "mix assets.build"
+  }
+
 // Shared steps: these make up the pre-commit, check and fix hooks.
 steps = new Mapping<String, Step | Group> {
   // ── tier 1: gatekeepers ──
@@ -72,8 +91,8 @@ steps = new Mapping<String, Step | Group> {
   ["shellcheck"] = Builtins.shellcheck
 }
 
-// Slow, whole-project checks. CI runs only the core tests, so these are the gate for
-// the optional build profiles and the subprojects.
+// Slow, whole-project checks. These are the test gate: CI runs only the SFU hot
+// upgrade and the website build.
 local slow_steps = new Mapping<String, Step> {
   // New issues relative to main, so existing findings don't block pushes.
   ["credo"] {
@@ -103,14 +122,46 @@ local slow_steps = new Mapping<String, Step> {
   }
   ["mix-test"] {
     glob = elixir_glob
-    check = clean_git_env + "mix test --warnings-as-errors"
+    check = clean_git_env + "mix test --warnings-as-errors test examples/avatar/server_test.exs"
     // Same MIX_ENV and build directory as mix-typecheck.
     depends = List("mix-typecheck")
   }
+  ["telephony-loopback"] {
+    glob = elixir_glob
+    check = clean_git_env + "MIX_ENV=test mix run examples/telephony-loopback.exs"
+    depends = List("mix-test")
+  }
+  ...example_client_steps("rtvi-client", "examples/rtvi-client")
+  ...example_client_steps("avatar-client", "examples/avatar")
   ...subproject_steps("sfu", "sfu", "", true)
+  // livekit-client in headless Chromium and the Python SDK against the SFU.
+  ["sfu-livekit-compat"] {
+    dir = "sfu"
+    glob = List("sfu/**")
+    check =
+      clean_git_env + "../scripts/docker-test.sh --project sfu env MIX_ENV=dev sh -c "
+        + "'mix deps.get --check-locked > /dev/null && mix compile && compat/run.sh'"
+    depends = List("sfu-test")
+  }
+  // Calls across the SFU and AudioFlow agents. The releases lock has only the core
+  // and SFU deps of AudioFlow, so the other profiles are off.
+  ["releases-test"] {
+    dir = "releases"
+    glob = List("releases/**", "sfu/**", "lib/**", "lib_sfu/**", "mix.exs", "mix.lock")
+    check =
+      clean_git_env
+        + "../scripts/docker-test.sh --project releases env AUDIOFLOW_ML=0 AUDIOFLOW_MEDIA=0 "
+        + "AUDIOFLOW_WEBRTC=0 AUDIOFLOW_MOQ=0 sh -c "
+        + "'mix deps.get --check-locked > /dev/null && mix test'"
+  }
   ...subproject_steps("ui", "ui", "", false)
+  ["ui-assets"] = (assets_step("ui", "")) { depends = List("ui-test") }
   // The chat tests expect the demo profile (no model processes). Its default on macOS is native.
   ...subproject_steps("chat", "examples/chat", "CHAT_PROFILE=demo ", false)
+  ["chat-assets"] = (assets_step(
+    "examples/chat",
+    "node --test assets/test/audio.test.js && CHAT_PROFILE=demo "
+  )) { depends = List("chat-test") }
 }
 
 hooks {

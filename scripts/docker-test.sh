@@ -6,6 +6,8 @@
 #   scripts/docker-test.sh --project sfu         # sfu/: tests
 #   scripts/docker-test.sh [--project P] CMD...  # any command in that project
 #
+# Every run starts PostgreSQL with an empty audioflow_test database.
+#
 # deps, _build, tmp and the Hex/XLA caches live in named volumes per checkout and
 # project, so worktrees do not share build state and host builds stay untouched.
 set -euo pipefail
@@ -39,6 +41,9 @@ if [ "$#" -eq 0 ]; then
   fi
 fi
 
+# A fresh database each run, for AUDIOFLOW_POSTGRES_URL (call store tests).
+start_postgres="service postgresql start > /dev/null && createdb -h 127.0.0.1 -U postgres audioflow_test"
+
 key=$(printf '%s:%s' "$root" "$project" | shasum | cut -c1-12)
 workdir=/app/$project
 
@@ -55,4 +60,4 @@ exec docker run --rm ${tty[@]+"${tty[@]}"} \
   -v "audioflow-cache-mix:/root/.mix" \
   -v "audioflow-cache-hex:/root/.hex" \
   -v "audioflow-cache-xdg:/root/.cache" \
-  "$image" "$@"
+  "$image" sh -c "$start_postgres"' && exec "$@"' sh "$@"

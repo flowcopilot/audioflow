@@ -24,8 +24,8 @@ directory compiles only when its flag is set. Gate its tests the same way.
 
 ## Tests
 
-- `mix test` runs the core suite. CI runs it with `MIX_ENV=test`, plus
-  `mix run examples/telephony-loopback.exs`.
+- `mix test` runs the core suite. The pre-push hook also runs
+  `examples/avatar/server_test.exs` and `mix run examples/telephony-loopback.exs`.
 - Media tests need `AUDIOFLOW_MEDIA=1`, for example
   `AUDIOFLOW_MEDIA=1 mix test test/playback_test.exs test/pcm_source_test.exs`.
 - `test/test_helper.exs` excludes slow tags unless a variable is `1`:
@@ -56,16 +56,23 @@ directory. The root project does not compile them.
 - `pre-commit`: linters and formatters (rumdl, ruff, oxlint, `mix format`,
   `mix credo diff` against `HEAD`, gitleaks, whitespace, shellcheck).
 - `pre-push`: the pre-commit set, plus typecheck, dialyzer, deps audit and tests
-  for the core build, the all-profiles build in Docker
-  (`scripts/docker-test.sh`), tests for `sfu/` (also in Docker), `ui/` and
-  `examples/chat`.
+  for the core build, the telephony loopback, the all-profiles build in Docker
+  (`scripts/docker-test.sh`), and in the same container the `sfu/` and
+  `releases/` tests and the LiveKit SDK compatibility tests. It also runs the
+  `ui/` and `examples/chat` tests and asset builds, and the `examples/rtvi-client`
+  and `examples/avatar` TypeScript tests, typecheck and build. Steps run only
+  when their files changed.
 - `hk check` runs the slow set on demand.
+- CI runs only the SFU hot upgrade (`sfu-upgrade.yml`, on `sfu/` and
+  `releases/` changes) and the website deploy. Put new checks in hk, not CI.
 
 ## All-profiles build in Docker
 
 `scripts/docker-test.sh` typechecks and tests the combined ML, media, WebRTC,
 SFU and MoQ build in a Linux container (`docker/test.Dockerfile`, same Elixir and
-OTP as `mise.toml`). The image has `moq-relay`, so the MoQ relay tests run there.
+OTP as `mise.toml`). The image has `moq-relay`, PostgreSQL (each run sets
+`AUDIOFLOW_POSTGRES_URL` to a fresh database), Node, uv and Chromium's libraries,
+so the MoQ relay, call store and LiveKit compatibility tests run there.
 `deps`, `_build` and `tmp` live in named volumes per checkout, so host builds stay
 untouched. Pass a command to run something else in it, e.g.
 `scripts/docker-test.sh mix test test/webrtc_test.exs`. It needs a running Docker
