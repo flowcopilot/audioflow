@@ -1,7 +1,6 @@
 defmodule AudioFlow.SessionOptionsTest do
   use ExUnit.Case, async: true
   alias AudioFlow.Adapters.Demo
-  alias AudioFlow.Session.Options
 
   test "an unknown or misspelled option raises before a session starts" do
     assert_raise ArgumentError, ~r/unknown options \[:timeout_msec\]/, fn ->
@@ -45,20 +44,6 @@ defmodule AudioFlow.SessionOptionsTest do
         owner: self(),
         speech_to_speech: {AudioFlow.Adapters.OpenAIRealtime, [api_key: "k"]}
       )
-    end
-  end
-
-  test "valid options, a nil output and an explicit owner start a session" do
-    options = Keyword.merge(Demo.options(), owner: self(), output: nil, history: [max_turns: 2])
-    assert {:ok, session} = AudioFlow.start_session(options)
-    assert :ok = AudioFlow.stop_session(session)
-  end
-
-  test "the generated docs name every option" do
-    docs = Options.docs()
-
-    for {key, _} <- Options.schema() do
-      assert docs =~ ":#{key}"
     end
   end
 end

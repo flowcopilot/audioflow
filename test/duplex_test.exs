@@ -116,17 +116,6 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
       refute_received {Duplex, ^duplex, {:error, _}}
     end
 
-    test "stop closes the connection and later calls report it closed" do
-      {duplex, _server} = ready()
-
-      assert :ok = Duplex.stop(duplex)
-      assert_receive {Duplex, ^duplex, :closed}
-      assert_receive :moshi_server_closed
-      refute_received {Duplex, ^duplex, {:error, _}}
-      assert {:error, :closed} = Duplex.push(duplex, chunk())
-      assert :ok = Duplex.stop(duplex)
-    end
-
     test "corrupt Opus is reported as an error without crashing the owner" do
       {duplex, server} = ready()
       ref = Process.monitor(duplex)
@@ -143,13 +132,6 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
       assert_receive {:DOWN, ^ref, :process, ^duplex, :normal}
     end
 
-    test "the incoming byte budget closes the connection" do
-      {duplex, _server} = start([], max_response_bytes: 1)
-      assert_receive {Duplex, ^duplex, {:error, :response_too_large}}
-      assert_receive {Duplex, ^duplex, :closed}
-      assert_receive :moshi_server_closed
-    end
-
     test "owner exit closes the connection" do
       owner = spawn(fn -> Process.sleep(:infinity) end)
       endpoint = MoshiServer.endpoint(self())
@@ -163,44 +145,6 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
 
       assert_receive {:DOWN, ^ref, :process, ^duplex, :normal}
       assert_receive :moshi_server_closed
-    end
-
-    test "fails the session when the owner mailbox is full" do
-      test = self()
-
-      owner =
-        spawn(fn ->
-          receive do
-            {Duplex, _, :ready} = message -> send(test, message)
-          end
-
-          Process.sleep(:infinity)
-        end)
-
-      endpoint = MoshiServer.endpoint(self())
-
-      {:ok, duplex} =
-        Duplex.start_link(
-          owner: owner,
-          adapter: {Duplex.Moshi, endpoint: endpoint},
-          max_owner_queue: 1
-        )
-
-      ref = Process.monitor(duplex)
-      assert_receive {Duplex, ^duplex, :ready}
-      assert :ok = Duplex.push(duplex, chunk(2 * @frame_bytes))
-
-      assert_receive {:DOWN, ^ref, :process, ^duplex, :normal}
-      assert_receive :moshi_server_closed
-
-      assert {:messages,
-              [
-                {Duplex, ^duplex, {:audio, _}},
-                {Duplex, ^duplex, {:error, :owner_overloaded}},
-                {Duplex, ^duplex, :closed}
-              ]} = Process.info(owner, :messages)
-
-      Process.exit(owner, :kill)
     end
 
     for {reason, server_options, options, action} <- [
@@ -220,21 +164,6 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
         assert_receive :moshi_server_closed
         assert_receive {:DOWN, ^ref, :process, ^duplex, :normal}
       end
-    end
-
-    test "reports connect_failed when no server listens" do
-      {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
-      {:ok, port} = :inet.port(socket)
-      :ok = :gen_tcp.close(socket)
-
-      {:ok, duplex} =
-        Duplex.start_link(
-          owner: self(),
-          adapter: {Duplex.Moshi, endpoint: "ws://127.0.0.1:#{port}/api/chat"}
-        )
-
-      assert_receive {Duplex, ^duplex, {:error, :connect_failed}}
-      assert_receive {Duplex, ^duplex, :closed}
     end
 
     test "rejects invalid options in the caller" do

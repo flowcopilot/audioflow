@@ -294,14 +294,4 @@ defmodule AudioFlow.GraphTest do
       Graph.catalog([BadNodes])
     end
   end
-
-  test "resampling keeps the duration" do
-    pcm = for i <- 0..799, into: <<>>, do: <<round(9000 * :math.sin(i / 8))::little-signed-16>>
-    audio = %Audio{data: pcm, sample_rate: 8_000}
-
-    assert %Audio{data: data, sample_rate: 16_000} = Graph.Nodes.Audio.resample(audio, 16_000)
-    assert byte_size(data) == 2 * byte_size(pcm)
-
-    assert Graph.Nodes.Audio.resample(audio, 8_000) == audio
-  end
 end

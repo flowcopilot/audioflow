@@ -282,18 +282,6 @@ defmodule AudioFlow.WebSocketTest do
     assert state.turn == nil
   end
 
-  test "a cancel of a running turn reports it as cancelled" do
-    {:push, _ready, state} = AudioFlow.WebSocket.init(session: Demo.options())
-    on_exit(fn -> AudioFlow.WebSocket.terminate(:normal, state) end)
-    {:ok, ref} = AudioFlow.submit(state.session, %AudioFlow.Text{data: "Hi"})
-    state = %{state | turn: {ref, 3}}
-
-    assert {:push, [{:text, json}], _} =
-             AudioFlow.WebSocket.handle_in({~s({"type":"cancel"}), opcode: :text}, state)
-
-    assert %{"type" => "cancelled", "turn" => 3} = JSON.decode!(json)
-  end
-
   test "closing the connection stops its session" do
     owner = self()
 

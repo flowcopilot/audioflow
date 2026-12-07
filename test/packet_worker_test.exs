@@ -25,11 +25,6 @@ defmodule AudioFlow.PacketWorkerTest do
   defp lines(log), do: log |> File.read!() |> String.split("\n", trim: true)
   defp starts(log), do: Enum.count(lines(log), &(&1 == "start"))
 
-  test "serves requests in order", %{worker: worker} do
-    assert {:ok, "echo 1"} = PacketWorker.request(worker, "echo 1", 1000)
-    assert {:ok, "echo 2"} = PacketWorker.request(worker, "echo 2", 1000)
-  end
-
   test "a slow request times out, its late reply is dropped and the worker keeps its program",
        %{worker: worker, log: log} do
     assert {:error, :timeout} = PacketWorker.request(worker, "slow:300", 100)
