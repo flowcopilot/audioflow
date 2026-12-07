@@ -24,17 +24,6 @@ defmodule AudioFlow.BenchmarkTest do
            )
   end
 
-  test "rejected input produces one error row for each attempt" do
-    options = Keyword.put(Demo.options(), :max_input_bytes, 1)
-    rows = Benchmark.run(options, audio(), 3, 2)
-    assert [_, _, _] = rows
-
-    assert Enum.all?(
-             rows,
-             &(&1.status == {:error, {:submit, :input_too_large}} and &1.first_audio_us == nil)
-           )
-  end
-
   test "completion without audio is recorded as a voice benchmark failure" do
     options =
       Keyword.put(

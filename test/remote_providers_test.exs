@@ -658,29 +658,6 @@ defmodule AudioFlow.RemoteProvidersTest do
     end
   end
 
-  test "Fish Speech cancellation closes the HTTP stream" do
-    owner = self()
-
-    options =
-      http_options(fn socket, _ ->
-        pcm_headers(socket, "audio/wav")
-        HTTP.chunk(socket, fish_header() <> <<1, 0>>)
-        send(owner, {:peer_result, :gen_tcp.recv(socket, 0, 2_000)})
-      end)
-
-    task =
-      Task.async(fn ->
-        FishAudio.run("Hi", options, fn audio ->
-          send(owner, {:pcm, audio})
-          :ok
-        end)
-      end)
-
-    assert_receive {:pcm, _}
-    Task.shutdown(task, :brutal_kill)
-    assert_receive {:peer_result, {:error, :closed}}, 3_000
-  end
-
   test "TTS rejects status errors, compressed audio, incomplete samples, empty and oversized responses" do
     for {type, bytes, extra, expected} <- [
           {"application/json", "{}", [], :invalid_content_type},

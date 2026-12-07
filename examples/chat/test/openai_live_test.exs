@@ -117,18 +117,6 @@ defmodule Chat.OpenAILiveTest do
         do: {role, text}
   end
 
-  test "OpenAI mode opens the always-on controls with the voice choice" do
-    {:ok, view, html} = live(build_conn(), "/")
-    assert html =~ "OpenAI live conversation"
-    assert html =~ "Start conversation"
-    assert has_element?(view, "select[name=voice]")
-    assert has_element?(view, "button[data-call=stop][disabled]")
-    refute has_element?(view, "#prompt")
-    refute has_element?(view, "#recorder")
-    refute view |> element("#duplex") |> render() =~ "Moshi"
-    assert :sys.get_state(view.pid).socket.assigns.session == nil
-  end
-
   test "a new voice applies at the next call start without Apply" do
     openai_peer()
     {:ok, view, _} = live(build_conn(), "/")

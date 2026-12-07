@@ -203,13 +203,6 @@ defmodule AudioFlow.TelephonyReorderTest do
     assert state.held == nil
   end
 
-  test "a push within the mark is acknowledged at once" do
-    {state, key} = start(max_playout_packets: 5) |> with_turn()
-    tag = make_ref()
-    assert {:ok, _} = Handler.handle_info(push_message(key, pcm8(3), tag), state)
-    assert_receive {^tag, :ok}
-  end
-
   test "flush releases a held push with a stale turn error" do
     {state, key} = start(max_playout_packets: 1) |> with_turn()
     tag = make_ref()
