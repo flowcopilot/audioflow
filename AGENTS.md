@@ -58,13 +58,14 @@ directory. The root project does not compile them.
 - `pre-push`: the pre-commit set, plus typecheck, dialyzer, deps audit and tests
   for the core build, the telephony loopback, the all-profiles build in Docker
   (`scripts/docker-test.sh`), and in the same container the `sfu/` and
-  `releases/` tests and the LiveKit SDK compatibility tests. It also runs the
+  `releases/` tests, LiveKit SDK compatibility tests, and SFU hot-upgrade test.
+  It also checks the website build and runs the
   `ui/` and `examples/chat` tests and asset builds, and the `examples/rtvi-client`
   and `examples/avatar` TypeScript tests, typecheck and build. Steps run only
   when their files changed.
 - `hk check` runs the slow set on demand.
-- CI runs only the SFU hot upgrade (`sfu-upgrade.yml`, on `sfu/` and
-  `releases/` changes) and the website deploy. Put new checks in hk, not CI.
+- GitHub Actions only builds and deploys the website. Run tests and other
+  checks locally in `hk`.
 
 ## All-profiles build in Docker
 

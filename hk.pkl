@@ -97,8 +97,7 @@ steps = new Mapping<String, Step | Group> {
   ["shellcheck"] = Builtins.shellcheck
 }
 
-// Slow, whole-project checks. These are the test gate: CI runs only the SFU hot
-// upgrade and the website build.
+// Slow, whole-project checks. Run these locally before a push or with hk check.
 local slow_steps = new Mapping<String, Step> {
   // New issues relative to main, so existing findings don't block pushes.
   ["credo"] {
@@ -139,6 +138,12 @@ local slow_steps = new Mapping<String, Step> {
   }
   ...example_client_steps("rtvi-client", "examples/rtvi-client")
   ...example_client_steps("avatar-client", "examples/avatar")
+  ["site-build"] {
+    glob = List("site/**", ".github/workflows/pages.yml", "mise.toml")
+    // Use the project Node version even when a different node is first on PATH.
+    check = "node_bin=$(mise which node) && export PATH=\"$(dirname \"$node_bin\"):$PATH\""
+      + " && npm --prefix site ci --no-audit --no-fund && npm --prefix site run build"
+  }
   ...subproject_steps("sfu", "sfu", "", true)
   // livekit-client in headless Chromium and the Python SDK against the SFU.
   ["sfu-livekit-compat"] {
@@ -158,6 +163,12 @@ local slow_steps = new Mapping<String, Step> {
         + "scripts/docker-test.sh --project releases env AUDIOFLOW_ML=0 AUDIOFLOW_MEDIA=0 "
         + "AUDIOFLOW_WEBRTC=0 AUDIOFLOW_MOQ=0 sh -c "
         + "'mix deps.get --check-locked > /dev/null && mix test'"
+  }
+  // Test a production SFU release upgrade while a live call stays connected.
+  ["sfu-hot-upgrade"] {
+    glob = List("sfu/**", "releases/**") + container_files
+    check = clean_git_env + "scripts/docker-test.sh --project releases env AUDIOFLOW_SFU=0 scripts/upgrade_test.sh"
+    depends = List("releases-test")
   }
   ...subproject_steps("ui", "ui", "", false)
   ["ui-assets"] = (assets_step("ui", "")) { depends = List("ui-test") }
