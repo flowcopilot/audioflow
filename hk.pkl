@@ -9,6 +9,9 @@ local clean_git_env = "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_
 
 local elixir_glob = List("**/*.ex", "**/*.exs")
 
+// Prefer the project Node version when another installation is first on PATH.
+local project_node = "node_bin=$(mise which node) && export PATH=\"$(dirname \"$node_bin\"):$PATH\" && "
+
 // The test container. Steps that run in it rerun when it changes. A step with `dir`
 // only sees files under that directory, so container steps run from the root.
 local container_files = List("docker/**", "scripts/docker-test.sh")
@@ -32,7 +35,7 @@ local function subproject_steps(name: String, path: String, test_env: String, do
         else elixir_glob + List("mix.lock")
       check =
         if (docker) clean_git_env + "scripts/docker-test.sh --project \(path)"
-        else clean_git_env + test_env + "mix deps.get --check-locked > /dev/null && " + test_env + "mix test"
+        else clean_git_env + test_env + "mix deps.get --check-locked > /dev/null && " + test_env + "mix test --warnings-as-errors"
       depends = List("\(name)-format")
     }
   }
@@ -42,8 +45,8 @@ local function example_client_steps(name: String, path: String) =
   new Mapping<String, Step> {
     ["\(name)"] {
       dir = path
-      glob = List("\(path)/**")
-      check = "npm ci --no-audit --no-fund && npm test && npm run typecheck && npm run build"
+      glob = List("**")
+      check = project_node + "npm ci --no-audit --no-fund && npm test && npm run typecheck && npm run build"
     }
   }
 
@@ -52,8 +55,8 @@ local function example_client_steps(name: String, path: String) =
 local function assets_step(path: String, extra: String) =
   new Step {
     dir = path
-    glob = List("\(path)/assets/**", "\(path)/lib/**")
-    check = "npm --prefix assets ci --no-audit --no-fund && " + extra + "mix assets.build"
+    glob = List("assets/**", "lib/**", "mix.exs", "mix.lock")
+    check = project_node + "npm --prefix assets ci --no-audit --no-fund && " + extra + "mix assets.build"
   }
 
 // Shared steps: these make up the pre-commit, check and fix hooks.
@@ -99,14 +102,19 @@ steps = new Mapping<String, Step | Group> {
 
 // Slow, whole-project checks. Run these locally before a push or with hk check.
 local slow_steps = new Mapping<String, Step> {
-  // New issues relative to main, so existing findings don't block pushes.
+  ["mix-deps"] {
+    glob = elixir_glob + List("mix.lock", "hk.pkl")
+    check = clean_git_env + "mix deps.get --check-locked"
+  }
   ["credo"] {
-    glob = elixir_glob
-    check = clean_git_env + "mix credo diff --strict --from-git-merge-base origin/main"
+    glob = elixir_glob + List("hk.pkl")
+    check = clean_git_env + "mix credo --strict"
+    depends = List("mix-deps")
   }
   ["mix-typecheck"] {
     glob = elixir_glob
     check = "mix typecheck"
+    depends = List("mix-deps")
   }
   // Every optional source directory (ML, media, WebRTC, SFU, MoQ) in one build, typechecked
   // and tested in a Linux container with its own deps and _build volumes, so native
@@ -116,14 +124,27 @@ local slow_steps = new Mapping<String, Step> {
     glob = elixir_glob + List("mix.lock") + container_files
     check = clean_git_env + "scripts/docker-test.sh"
   }
+  // Compile with each profile alone to catch dependencies on the other profiles.
+  ["optional-profiles-docker"] {
+    glob = elixir_glob + List("mix.lock", "scripts/test-profiles.sh", "hk.pkl") + container_files
+    check = clean_git_env + "scripts/docker-test.sh scripts/test-profiles.sh"
+    // The test containers share this checkout's dependency and build volumes.
+    depends = List("all-profiles-docker")
+  }
+  ["gitleaks-tree"] {
+    glob = List("**")
+    check = clean_git_env + "scripts/check-source-secrets.sh"
+  }
   ["mix-dialyzer"] {
     glob = elixir_glob
     check = "mix dialyzer"
+    depends = List("mix-deps")
   }
   ["mix-deps-audit"] {
     glob = List("mix.exs", "mix.lock")
     // mix_audit runs git in its advisory checkout; the hook's GIT_DIR would point it here.
     check = clean_git_env + "mix deps.audit && mix hex.audit"
+    depends = List("mix-deps")
   }
   ["mix-test"] {
     glob = elixir_glob + List("mix.lock")
@@ -140,9 +161,7 @@ local slow_steps = new Mapping<String, Step> {
   ...example_client_steps("avatar-client", "examples/avatar")
   ["site-build"] {
     glob = List("site/**", ".github/workflows/pages.yml", "mise.toml")
-    // Use the project Node version even when a different node is first on PATH.
-    check = "node_bin=$(mise which node) && export PATH=\"$(dirname \"$node_bin\"):$PATH\""
-      + " && npm --prefix site ci --no-audit --no-fund && npm --prefix site run build"
+    check = project_node + "npm --prefix site ci --no-audit --no-fund && npm --prefix site run build"
   }
   ...subproject_steps("sfu", "sfu", "", true)
   // livekit-client in headless Chromium and the Python SDK against the SFU.
@@ -176,7 +195,7 @@ local slow_steps = new Mapping<String, Step> {
   ...subproject_steps("chat", "examples/chat", "CHAT_PROFILE=demo ", false)
   ["chat-assets"] = (assets_step(
     "examples/chat",
-    "node --test assets/test/audio.test.js && CHAT_PROFILE=demo "
+    "node --test assets/test/*.test.js && CHAT_PROFILE=demo "
   )) { depends = List("chat-test") }
 }
 
@@ -187,7 +206,7 @@ hooks {
     }
   }
   ["pre-push"] {
-    // The slow credo step checks the whole branch, so it replaces the HEAD-only one.
+    // The slow Credo step checks the full tree, so it replaces the HEAD-only one.
     steps = new Mapping<String, Step | Group> {
       ...module.steps.toMap().remove("credo")
       ...slow_steps
