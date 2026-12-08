@@ -58,7 +58,7 @@ invoke an arity-one callback with `{:transcript, text}`, `{:text, delta}` and
 `{:audio, %AudioFlow.Audio{}}` values. The callback must return `:ok`. Return is
 `:ok` or `{:error, reason}`. Input transcription can arrive after generated
 speech. Gemini transcripts and assistant text are deltas; concatenate in order.
-OpenAI emits one completed input transcript and assistant text deltas.
+OpenAI emits assistant text deltas and can emit a completed input transcript.
 
 ```elixir
 AudioFlow.Adapters.OpenAIRealtime.run(audio_24khz,
@@ -76,13 +76,15 @@ AudioFlow.Adapters.GeminiLive.run(audio_16khz,
 OpenAI uses the GA Realtime WebSocket protocol, waits for `session.updated`,
 disables VAD, appends and commits the input, then requests a response. Input and
 output PCM must be 24 kHz. Input transcription defaults to
-`gpt-4o-mini-transcribe` (`:transcription_model` overrides it). Success waits for
-both a completed response and input transcription. Failed or cancelled
-responses, transcription failures and tool calls return errors.
+`gpt-4o-mini-transcribe` (`:transcription_model` overrides it). After the response
+completes, the adapter waits up to `:transcript_grace_ms` (1,000 ms by default)
+for the input transcript. A missing transcript does not fail the response.
+Failed or cancelled responses, transcription failures and tool calls return errors.
 
 Gemini uses Live v1beta, waits for `setupComplete`, disables automatic activity
 detection and wraps the audio in `activityStart` / `activityEnd`. Input is
-16 kHz PCM, output is 24 kHz PCM. It requests input/output transcription.
+16 kHz PCM, output is 24 kHz PCM. It requests input/output transcription and
+sends the API key in the `x-goog-api-key` header.
 `turnComplete` ends the run; interruptions, tool calls and `goAway` fail the
 run. Both adapters support optional `:instructions`.
 

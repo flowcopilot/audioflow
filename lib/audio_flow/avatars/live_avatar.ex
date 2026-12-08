@@ -21,6 +21,8 @@ defmodule AudioFlow.Avatars.LiveAvatar do
   use GenServer
   alias AudioFlow.Adapters.Providers.Socket
 
+  @doc "Start a publisher without linking it to the caller. It still monitors its owner."
+  def start(opts), do: GenServer.start(__MODULE__, opts)
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
   @doc "Release the opt-in `:wait_for_viewer` gate after subscribing both tracks."
   def viewer_ready(pid), do: GenServer.cast(pid, :viewer_ready)
@@ -36,7 +38,18 @@ defmodule AudioFlow.Avatars.LiveAvatar do
 
     owner = Keyword.fetch!(opts, :owner)
     Process.monitor(owner)
-    state = %{owner: owner, opts: opts, audio: audio, token: nil, worker: nil, timer: nil}
+    viewer_ref = if Keyword.get(opts, :wait_for_viewer, false), do: make_ref()
+
+    state = %{
+      owner: owner,
+      opts: opts,
+      audio: audio,
+      token: nil,
+      worker: nil,
+      timer: nil,
+      viewer_ref: viewer_ref
+    }
+
     {:ok, state, {:continue, :start}}
   end
 
@@ -46,14 +59,18 @@ defmodule AudioFlow.Avatars.LiveAvatar do
            mode: "LITE",
            avatar_id: Keyword.fetch!(s.opts, :avatar_id)
          }) do
-      {:ok, %{"session_token" => token}} -> start_session(%{s | token: token})
-      _ -> fail(:token_failed, s)
+      {:ok, %{"session_token" => token}} when is_binary(token) ->
+        start_session(%{s | token: token})
+
+      _ ->
+        fail(:token_failed, s)
     end
   end
 
   defp start_session(s) do
     case request(s.opts, "/v1/sessions/start", auth(s.token), %{}) do
-      {:ok, %{"ws_url" => ws, "livekit_url" => url, "livekit_client_token" => client_token}} ->
+      {:ok, %{"ws_url" => ws, "livekit_url" => url, "livekit_client_token" => client_token}}
+      when is_binary(ws) and is_binary(url) and is_binary(client_token) ->
         worker = start_worker(s, ws, %{url: url, token: client_token})
         {:noreply, %{s | worker: worker, timer: Process.send_after(self(), :deadline, 60_000)}}
 
@@ -65,61 +82,77 @@ defmodule AudioFlow.Avatars.LiveAvatar do
   defp start_worker(s, ws, published) do
     parent = self()
     id = uuid()
-    on_published = fn -> publish(s, parent, published) end
+    on_published = fn -> send(s.owner, {__MODULE__, parent, {:published, published}}) end
     handle = fn event, state -> event(event, state, s.audio.data, id, on_published) end
+    initial = if s.viewer_ref, do: :waiting_for_both, else: :waiting_for_connection
 
     Task.Supervisor.async_nolink(AudioFlow.Tasks, fn ->
-      Socket.run(ws, [], [], :waiting, handle, timeout_ms: 60_000, max_response_bytes: 2_000_000)
+      Socket.run(ws, [], [], initial, handle,
+        message_ref: s.viewer_ref,
+        timeout_ms: 60_000,
+        max_response_bytes: 2_000_000
+      )
     end)
   end
 
-  defp publish(s, parent, published) do
-    send(s.owner, {__MODULE__, parent, {:published, published}})
-    if Keyword.get(s.opts, :wait_for_viewer, false), do: await_viewer()
-  end
-
-  defp await_viewer do
-    receive do
-      :viewer_ready -> :ok
-    after
-      15_000 -> throw({:provider_socket, :viewer_timeout})
-    end
-  end
-
   @impl true
-  def handle_cast(:viewer_ready, %{worker: %Task{pid: pid}} = s) do
-    send(pid, :viewer_ready)
+  def handle_cast(:viewer_ready, %{worker: %Task{pid: pid}, viewer_ref: ref} = s)
+      when is_reference(ref) do
+    Socket.notify(pid, ref, :viewer_ready)
     {:noreply, s}
   end
 
   def handle_cast(:viewer_ready, s), do: {:noreply, s}
 
-  @doc false
-  def event(
-        %{"type" => "session.state_updated", "state" => "connected"},
-        :waiting,
-        pcm,
-        id,
-        ready
-      ) do
-    ready.()
+  defp event(
+         %{"type" => "session.state_updated", "state" => "connected"},
+         :waiting_for_both,
+         _pcm,
+         _id,
+         publish
+       ) do
+    publish.()
+    {:wait, :waiting_for_viewer, [], 15_000}
+  end
 
+  defp event(
+         %{"type" => "session.state_updated", "state" => "connected"},
+         :waiting_for_connection,
+         pcm,
+         id,
+         publish
+       ) do
+    publish.()
+    {:cont, :speaking, speech_frames(pcm, id)}
+  end
+
+  defp event({:message, :viewer_ready}, :waiting_for_both, _, _, _),
+    do: {:cont, :waiting_for_connection, []}
+
+  defp event({:message, :viewer_ready}, :waiting_for_viewer, pcm, id, _),
+    do: {:wait, :speaking, speech_frames(pcm, id), nil}
+
+  defp event(:idle, :waiting_for_viewer, _, _, _), do: {:error, :viewer_timeout}
+
+  defp event(%{"type" => "agent.speak_ended", "source_event_id" => source}, :speaking, _, id, _)
+       when is_binary(source) do
+    if String.downcase(source) == id, do: :done, else: {:cont, :speaking, []}
+  end
+
+  defp event(%{"type" => "error"}, _, _, _, _), do: {:error, :provider_error}
+
+  defp event(%{"type" => "session.state_updated", "state" => "disconnected"}, _, _, _, _),
+    do: {:error, :disconnected}
+
+  defp event(_, state, _, _, _), do: {:cont, state, []}
+
+  defp speech_frames(pcm, id) do
     frames =
       for chunk <- chunks(pcm),
           do: Socket.json(%{type: "agent.speak", event_id: id, audio: Base.encode64(chunk)})
 
-    {:cont, :speaking, frames ++ [Socket.json(%{type: "agent.speak_end", event_id: id})]}
+    frames ++ [Socket.json(%{type: "agent.speak_end", event_id: id})]
   end
-
-  def event(%{"type" => "agent.speak_ended", "source_event_id" => id}, :speaking, _, id, _),
-    do: :done
-
-  def event(%{"type" => "error"}, _, _, _, _), do: {:error, :provider_error}
-
-  def event(%{"type" => "session.state_updated", "state" => "disconnected"}, _, _, _, _),
-    do: {:error, :disconnected}
-
-  def event(_, state, _, _, _), do: {:cont, state, []}
 
   @impl true
   def handle_info({ref, result}, %{worker: %Task{ref: ref}} = s) do
@@ -201,7 +234,7 @@ defmodule AudioFlow.Avatars.LiveAvatar do
     <<a::32, b::16, _::4, c::12, _::2, d::14, e::48>> = :crypto.strong_rand_bytes(16)
 
     Enum.map_join([{a, 8}, {b, 4}, {0x4000 + c, 4}, {0x8000 + d, 4}, {e, 12}], "-", fn {n, w} ->
-      Integer.to_string(n, 16) |> String.pad_leading(w, "0")
+      n |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(w, "0")
     end)
   end
 end

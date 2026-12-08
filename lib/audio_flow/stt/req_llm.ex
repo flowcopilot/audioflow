@@ -29,9 +29,11 @@ defmodule AudioFlow.STT.ReqLLM do
   language, and emits text.
   """
   @behaviour AudioFlow.Adapter
+  alias AudioFlow.Adapters.Providers.ReqLLMOptions
   alias AudioFlow.Audio
   alias AudioFlow.STT
   alias AudioFlow.Transcript.Segment
+  alias ReqLLM.Transcription.Result
 
   @impl true
   def run(%Audio{} = audio, options, emit) do
@@ -39,39 +41,52 @@ defmodule AudioFlow.STT.ReqLLM do
       do: raise(ArgumentError, "expected nonempty mono s16le PCM")
 
     {common, options} = STT.split_options!(options)
-    {:ok, model} = ReqLLM.model(model_input(common.model))
 
-    options =
-      options
-      |> Keyword.put_new(:max_retries, 0)
-      |> resolve_key()
-      |> put_language(common.language)
-      |> put_segments(model.provider, common.segments, common.language)
+    with {:ok, model} <- ReqLLMOptions.model(model_input(common.model)),
+         {:ok, options} <- ReqLLMOptions.resolve_key(options) do
+      options =
+        options
+        |> Keyword.put_new(:max_retries, 0)
+        |> put_language(common.language)
+        |> put_segments(model.provider, common.segments, common.language)
 
-    case ReqLLM.transcribe(model, {:binary, AudioFlow.Wav.encode(audio), "audio/wav"}, options) do
-      {:ok, result} ->
-        STT.emit(segments(result.segments), result.text, common.segments, emit)
-
-      {:error, %{status: status}} when is_integer(status) ->
-        {:error, {:http_status, status}}
-
-      {:error, error} when is_exception(error) ->
-        {:error, {:transcription, Exception.message(error)}}
-
-      {:error, reason} ->
-        {:error, {:transcription, reason}}
+      model
+      |> transcribe({:binary, AudioFlow.Wav.encode(audio), "audio/wav"}, options)
+      |> emit_response(common.segments, emit)
     end
   end
 
   def run(_input, _options, _emit), do: raise(ArgumentError, "expected AudioFlow.Audio input")
 
-  # A key function runs at request time, so session options need not hold the key.
-  defp resolve_key(options) do
-    case Keyword.get(options, :api_key) do
-      key when is_function(key, 0) -> Keyword.put(options, :api_key, key.())
-      _ -> options
-    end
+  defp emit_response({:ok, %Result{text: text, segments: entries}}, segments?, emit)
+       when is_binary(text) and is_list(entries) do
+    with {:ok, segments} <- segments(entries, []), do: STT.emit(segments, text, segments?, emit)
   end
+
+  defp emit_response({:ok, _}, _, _), do: {:error, :invalid_transcription_response}
+
+  defp emit_response({:error, %{status: status}}, _, _) when is_integer(status),
+    do: {:error, {:http_status, status}}
+
+  defp emit_response({:error, error}, _, _) when is_exception(error),
+    do: {:error, {:transcription, Exception.message(error)}}
+
+  defp emit_response({:error, :invalid_transcription_response} = error, _, _), do: error
+  defp emit_response({:error, reason}, _, _), do: {:error, {:transcription, reason}}
+
+  defp transcribe(model, audio, options) do
+    ReqLLM.transcribe(model, audio, options)
+  rescue
+    # ReqLLM 1.29 reads nested fields before validating the response shape.
+    error in [ArgumentError, FunctionClauseError, Protocol.UndefinedError] ->
+      if Enum.any?(__STACKTRACE__, &response_frame?/1),
+        do: {:error, :invalid_transcription_response},
+        else: reraise(error, __STACKTRACE__)
+  end
+
+  defp response_frame?({ReqLLM.Telemetry, :summarize_transcription_map, _, _}), do: true
+  defp response_frame?({ReqLLM.Transcription, :parse_transcription_response, _, _}), do: true
+  defp response_frame?(_), do: false
 
   # Deepgram models are not in the ReqLLM catalog; an inline spec avoids a warning.
   defp model_input("deepgram:" <> id), do: %{provider: :deepgram, id: id}
@@ -93,15 +108,16 @@ defmodule AudioFlow.STT.ReqLLM do
     Keyword.put(options, :provider_options, Keyword.put_new(provider_options, key, value))
   end
 
-  defp segments(segments) do
-    for segment <- segments do
-      %Segment{
-        text: String.trim(segment.text),
-        start_ms: ms(segment.start_second),
-        end_ms: ms(segment.end_second)
-      }
-    end
-  end
+  defp segments([], acc), do: {:ok, Enum.reverse(acc)}
+
+  defp segments([%{text: text, start_second: start, end_second: stop} | rest], acc)
+       when is_binary(text),
+       do:
+         segments(rest, [
+           %Segment{text: String.trim(text), start_ms: ms(start), end_ms: ms(stop)} | acc
+         ])
+
+  defp segments(_, _), do: {:error, :invalid_transcription_response}
 
   defp ms(seconds) when is_number(seconds) and seconds >= 0, do: round(seconds * 1000)
   defp ms(_), do: nil

@@ -178,6 +178,18 @@ defmodule AudioFlow.STTReqLLMTest do
     assert_raise NimbleOptions.ValidationError, fn -> run(language: "en") end
   end
 
+  test "malformed transcription fields return errors without emitting output" do
+    url = server(%{text: "Hello", segments: "no segment list"}) <> "/v1"
+
+    assert {{:error, :invalid_transcription_response}, []} =
+             run(model: "openai:whisper-1", base_url: url, api_key: "k")
+
+    url = server(%{results: %{channels: %{alternatives: []}}})
+
+    assert {{:error, {:transcription, _}}, []} =
+             run(model: "deepgram:nova-3", base_url: url, api_key: "k")
+  end
+
   test "remote STT graph nodes use a fixed provider and the server key" do
     for {type, provider} <- [{"mistral.stt", :mistral}, {"deepgram.stt", :deepgram}] do
       assert Enum.any?(Providers.nodes(), &(&1.type == type))

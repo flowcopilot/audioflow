@@ -17,18 +17,22 @@ defmodule AudioFlow.ReqLLMTest do
 
   test "ReqLLM context, generation options and byte-split framing work directly" do
     options =
-      server(fn socket, _ ->
-        HTTP.headers(socket)
+      Keyword.put(
+        server(fn socket, _ ->
+          HTTP.headers(socket)
 
-        bytes =
-          <<239, 187, 191>> <>
-            ": comment\r" <>
-            ~s(data: {"choices":\r\ndata: [{"index":0,"delta":{"content":"Héllo. "}}]}\r\r) <>
-            HTTP.event("World", "stop") <> HTTP.done()
+          bytes =
+            <<239, 187, 191>> <>
+              ": comment\r" <>
+              ~s(data: {"choices":\r\ndata: [{"index":0,"delta":{"content":"Héllo. "}}]}\r\r) <>
+              HTTP.event("World", "stop") <> HTTP.done()
 
-        for <<byte <- bytes>>, do: HTTP.chunk(socket, <<byte>>)
-        HTTP.finish(socket)
-      end)
+          for <<byte <- bytes>>, do: HTTP.chunk(socket, <<byte>>)
+          HTTP.finish(socket)
+        end),
+        :api_key,
+        fn -> "resolved-key" end
+      )
 
     context =
       ReqLLM.Context.new([ReqLLM.Context.system("Speak briefly."), ReqLLM.Context.user("Hi")])
@@ -42,11 +46,17 @@ defmodule AudioFlow.ReqLLMTest do
              end)
 
     assert_receive {:http_request, _, request}
+    assert request.headers["authorization"] == "Bearer resolved-key"
     assert request.body["temperature"] == 0.25
     assert request.body["max_tokens"] == 19
     assert hd(request.body["messages"]) == %{"role" => "system", "content" => "Speak briefly."}
     assert_receive {:text, "Héllo. "}
     assert_receive {:text, "World"}
+  end
+
+  test "an invalid model returns a request error" do
+    assert {:error, :invalid_model} =
+             Bridge.run("Hi", [model: :invalid], fn _ -> flunk("unexpected output") end)
   end
 
   test "blocked output has no producer queue and killing its turn closes the socket" do
@@ -92,28 +102,7 @@ defmodule AudioFlow.ReqLLMTest do
         if Enum.any?(request.body["messages"], &(&1["role"] == "tool")) do
           HTTP.chunk(socket, HTTP.event("Done.", "stop") <> HTTP.done())
         else
-          HTTP.chunk(
-            socket,
-            "data: " <>
-              JSON.encode!(%{
-                choices: [
-                  %{
-                    index: 0,
-                    delta: %{
-                      tool_calls: [
-                        %{
-                          index: 0,
-                          id: "c",
-                          type: "function",
-                          function: %{name: "clock", arguments: "{}"}
-                        }
-                      ]
-                    },
-                    finish_reason: "tool_calls"
-                  }
-                ]
-              }) <> "\n\n" <> HTTP.done()
-          )
+          fragmented_call(socket)
         end
 
         HTTP.finish(socket)
@@ -142,6 +131,29 @@ defmodule AudioFlow.ReqLLMTest do
     assert_receive {:http_request, _, second}
     result = Enum.find(second.body["messages"], &(&1["role"] == "tool"))
     assert JSON.decode!(result["content"])["error"] =~ "larger than 2 bytes"
+  end
+
+  defp fragmented_call(socket) do
+    calls = [
+      %{id: "c", type: "function", function: %{name: "cl", arguments: ""}},
+      %{id: "", type: "function", function: %{name: "ock", arguments: "{}"}}
+    ]
+
+    for {call, finish} <- Enum.zip(calls, [nil, "tool_calls"]) do
+      event = %{
+        choices: [
+          %{
+            index: 0,
+            delta: %{tool_calls: [Map.put(call, :index, 0)]},
+            finish_reason: finish
+          }
+        ]
+      }
+
+      HTTP.chunk(socket, "data: " <> JSON.encode!(event) <> "\n\n")
+    end
+
+    HTTP.chunk(socket, HTTP.done())
   end
 
   test "an unterminated SSE field is bounded before EOF" do

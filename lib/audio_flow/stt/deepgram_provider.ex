@@ -16,6 +16,7 @@ defmodule AudioFlow.STT.DeepgramProvider do
     default_base_url: "https://api.deepgram.com",
     default_env_key: "DEEPGRAM_API_KEY"
 
+  alias ReqLLM.Error.API.Response
   alias ReqLLM.Error.Invalid.Parameter
   alias ReqLLM.Provider.Defaults
   alias ReqLLM.Step
@@ -44,7 +45,8 @@ defmodule AudioFlow.STT.DeepgramProvider do
             ],
             body: audio_data,
             receive_timeout: timeout
-          ] ++ Defaults.merge_finch_options(http_options, pool_timeout: timeout)
+          ] ++
+            Defaults.merge_finch_options(http_options, pool_timeout: timeout) ++ [redirect: false]
         )
         |> Step.Retry.attach(opts)
         |> Step.Error.attach()
@@ -63,24 +65,37 @@ defmodule AudioFlow.STT.DeepgramProvider do
 
   @doc false
   def result({request, %Req.Response{status: status, body: body} = response})
-      when status in 200..299 and is_map(body) do
-    channel = get_in(body, ["results", "channels", Access.at(0)]) || %{}
-    alternative = get_in(channel, ["alternatives", Access.at(0)]) || %{}
-    utterances = get_in(body, ["results", "utterances"]) || []
+      when status in 200..299 do
+    with %{"results" => %{"channels" => [channel | _]} = results} <- body,
+         %{"alternatives" => [%{"transcript" => text} | _]} when is_binary(text) <- channel,
+         {:ok, segments} <- segments(results["utterances"], []) do
+      duration =
+        case body["metadata"] do
+          %{"duration" => seconds} when is_number(seconds) -> seconds
+          _ -> nil
+        end
 
-    segments =
-      for %{"transcript" => text, "start" => start, "end" => stop} <- utterances,
-          do: %{text: text, start_second: start, end_second: stop}
+      result = %Result{
+        text: text,
+        segments: segments,
+        language: channel["detected_language"],
+        duration_in_seconds: duration
+      }
 
-    result = %Result{
-      text: alternative["transcript"] || "",
-      segments: segments,
-      language: channel["detected_language"],
-      duration_in_seconds: get_in(body, ["metadata", "duration"])
-    }
-
-    {request, %{response | body: result}}
+      {request, %{response | body: result}}
+    else
+      _ -> {request, Response.exception(reason: "Invalid Deepgram transcription response")}
+    end
   end
 
   def result(pair), do: pair
+
+  defp segments(nil, []), do: {:ok, []}
+  defp segments([], acc), do: {:ok, Enum.reverse(acc)}
+
+  defp segments([%{"transcript" => text, "start" => start, "end" => stop} | rest], acc)
+       when is_binary(text) and is_number(start) and is_number(stop),
+       do: segments(rest, [%{text: text, start_second: start, end_second: stop} | acc])
+
+  defp segments(_, _), do: :error
 end

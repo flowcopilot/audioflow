@@ -2,6 +2,8 @@ defmodule AudioFlow.Adapters.OpenAIRealtime do
   @moduledoc """
   One committed audio turn over OpenAI's GA Realtime WebSocket protocol.
   `run/3` emits `{:transcript, text}`, `{:text, delta}`, `{:audio, Audio}`.
+  After the response completes, wait up to `:transcript_grace_ms` (1,000 ms)
+  for input transcription. A missing transcript does not fail the response.
   Use directly or in Session `:speech_to_speech`, never an STT/LLM/TTS slot.
   See docs/providers.md for options and integration limits.
   """
@@ -26,7 +28,12 @@ defmodule AudioFlow.Adapters.OpenAIRealtime do
       url,
       [{"authorization", "Bearer " <> Socket.key(options)}],
       [Socket.json(%{type: "session.update", session: session(options)})],
-      %{sent: false, response: false, transcript: false},
+      %{
+        sent: false,
+        response: false,
+        transcript: false,
+        transcript_grace_ms: Socket.positive!(options, :transcript_grace_ms, 1_000)
+      },
       &event(&1, &2, input, emit),
       options
     )
@@ -73,7 +80,7 @@ defmodule AudioFlow.Adapters.OpenAIRealtime do
        )
        when is_binary(text) do
     :ok = emit.({:transcript, text})
-    finish(%{state | transcript: true})
+    if state.response, do: :done, else: {:cont, %{state | transcript: true}, []}
   end
 
   defp event(%{"type" => "response.output_audio.delta", "delta" => data}, state, _input, emit)
@@ -99,16 +106,31 @@ defmodule AudioFlow.Adapters.OpenAIRealtime do
          state,
          _input,
          _emit
-       ) do
-    if Enum.any?(output, &(&1["type"] == "function_call")),
-      do: {:error, :unsupported_tool_call},
-      else: finish(%{state | response: true})
+       )
+       when is_list(output) and not state.response do
+    cond do
+      not Enum.all?(output, &is_map/1) -> {:error, :invalid_event}
+      Enum.any?(output, &(&1["type"] == "function_call")) -> {:error, :unsupported_tool_call}
+      state.transcript -> :done
+      true -> {:wait, %{state | response: true}, [], state.transcript_grace_ms}
+    end
   end
 
-  defp event(%{"type" => "response.done"}, _state, _input, _emit), do: {:error, :response_failed}
-  defp event(%{"type" => _}, state, _input, _emit), do: {:cont, state, []}
-  defp event(_event, _state, _input, _emit), do: {:error, :invalid_event}
+  defp event(%{"type" => "response.done", "response" => %{"status" => "completed"}}, _, _, _),
+    do: {:error, :invalid_event}
 
-  defp finish(%{response: true, transcript: true}), do: :done
-  defp finish(state), do: {:cont, state, []}
+  defp event(%{"type" => "response.done"}, _state, _input, _emit), do: {:error, :response_failed}
+
+  defp event(%{"type" => type}, _state, _input, _emit)
+       when type in [
+              "conversation.item.input_audio_transcription.completed",
+              "response.output_audio.delta",
+              "response.output_audio_transcript.delta",
+              "response.output_text.delta"
+            ],
+       do: {:error, :invalid_event}
+
+  defp event(:idle, %{response: true}, _input, _emit), do: :done
+  defp event(%{"type" => type}, state, _input, _emit) when is_binary(type), do: {:cont, state, []}
+  defp event(_event, _state, _input, _emit), do: {:error, :invalid_event}
 end

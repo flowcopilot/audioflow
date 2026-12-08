@@ -15,6 +15,13 @@ defmodule AudioFlow.LiveAvatarTest do
     end
 
     def handle_info({:event, event}, owner), do: {:push, {:text, JSON.encode!(event)}, owner}
+    def handle_info({:ping, data}, owner), do: {:push, {:ping, data}, owner}
+
+    def handle_control({data, opcode: :pong}, owner) do
+      send(owner, {:pong, data})
+      {:ok, owner}
+    end
+
     def terminate(_, owner), do: send(owner, :socket_closed)
   end
 
@@ -52,7 +59,7 @@ defmodule AudioFlow.LiveAvatarTest do
     end
   end
 
-  defp publisher do
+  defp publisher(options \\ []) do
     server =
       start_supervised!(
         {Bandit, plug: {Endpoint, self()}, port: 0, ip: {127, 0, 0, 1}, startup_log: false}
@@ -61,12 +68,14 @@ defmodule AudioFlow.LiveAvatarTest do
     {:ok, {_, port}} = ThousandIsland.listener_info(server)
 
     {:ok, pid} =
-      LiveAvatar.start_link(
-        owner: self(),
-        api_key: "fixture",
-        avatar_id: "avatar",
-        endpoint: "http://127.0.0.1:#{port}",
-        audio: %AudioFlow.Audio{sample_rate: 24_000, data: :binary.copy(<<1, 0>>, 24_001)}
+      LiveAvatar.start(
+        [
+          owner: self(),
+          api_key: "fixture",
+          avatar_id: "avatar",
+          endpoint: "http://127.0.0.1:#{port}",
+          audio: %AudioFlow.Audio{sample_rate: 24_000, data: :binary.copy(<<1, 0>>, 24_001)}
+        ] ++ options
       )
 
     assert_receive {:request, "/v1/sessions/token", %{"mode" => "LITE", "avatar_id" => "avatar"},
@@ -88,6 +97,7 @@ defmodule AudioFlow.LiveAvatarTest do
                     {:published, %{url: "wss://room.invalid", token: "viewer-secret"}}}
 
     assert_receive {:command, %{"type" => "agent.speak", "event_id" => id, "audio" => first}}
+    assert id =~ ~r/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
     assert byte_size(Base.decode64!(first)) == 48_000
     assert_receive {:command, %{"type" => "agent.speak", "event_id" => ^id, "audio" => last}}
     assert Base.decode64!(last) == <<1, 0>>
@@ -99,6 +109,31 @@ defmodule AudioFlow.LiveAvatarTest do
     assert_receive {:request, "/v1/sessions/stop", %{"reason" => "USER_CLOSED"}, _}
     assert_receive {LiveAvatar, ^pid, {:cleanup, :ok}}
     assert_receive :socket_closed
+  end
+
+  test "answers WebSocket pings while waiting for the viewer" do
+    {pid, socket} = publisher(wait_for_viewer: true)
+    send(socket, {:event, %{type: "session.state_updated", state: "connected"}})
+    assert_receive {LiveAvatar, ^pid, {:published, _}}
+    send(socket, {:ping, "keepalive"})
+    assert_receive {:pong, "keepalive"}
+    refute_receive {:command, _}, 20
+
+    LiveAvatar.viewer_ready(pid)
+    assert_receive {:command, %{"type" => "agent.speak_end", "event_id" => id}}
+    send(socket, {:event, %{type: "agent.speak_ended", source_event_id: String.upcase(id)}})
+    assert_receive {LiveAvatar, ^pid, {:done, :ok}}
+    assert_receive {LiveAvatar, ^pid, {:cleanup, :ok}}
+  end
+
+  test "remembers viewer readiness before the provider connects" do
+    {pid, socket} = publisher(wait_for_viewer: true)
+    LiveAvatar.viewer_ready(pid)
+    send(socket, {:event, %{type: "session.state_updated", state: "connected"}})
+    assert_receive {LiveAvatar, ^pid, {:published, _}}
+    assert_receive {:command, %{"type" => "agent.speak_end"}}
+    LiveAvatar.cancel(pid)
+    assert_receive {LiveAvatar, ^pid, {:cleanup, :ok}}
   end
 
   test "cancel while websocket is waiting closes socket and stops remote session" do
