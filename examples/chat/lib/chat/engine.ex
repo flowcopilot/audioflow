@@ -31,14 +31,19 @@ defmodule Chat.Engine do
       }
   end
 
-  def select(stage, id),
-    do:
-      if(native?(),
-        do: Chat.LocalEngine.select(stage, id),
-        else: {:error, :native_profile_required}
-      )
+  def select(stage, id) do
+    cond do
+      is_nil(Chat.Catalog.fetch(stage, id)) -> {:error, :unknown_selection}
+      native?() -> Chat.LocalEngine.select(stage, id)
+      true -> {:error, :native_profile_required}
+    end
+  end
 
-  def adapter(stage), do: if(native?(), do: Chat.LocalEngine.adapter(stage))
+  def run(stage, input, emit) do
+    if native?(),
+      do: Chat.LocalEngine.run(stage, input, emit),
+      else: {:error, :native_profile_required}
+  end
 
   def transcribe(audio),
     do: if(native?(), do: Chat.LocalEngine.transcribe(audio), else: {:error, :synthetic_demo})

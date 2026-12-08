@@ -164,11 +164,17 @@ defmodule ChatWeb.ChatLive do
 
   def handle_event("select_model", %{"_target" => [field]} = params, socket)
       when field in ["stt", "llm", "voice"] do
-    result = Chat.Engine.select(String.to_existing_atom(field), params[field])
+    error =
+      case Chat.Engine.select(String.to_existing_atom(field), params[field]) do
+        :ok -> nil
+        {:error, :unknown_selection} -> "Select a model or voice from the list"
+        {:error, :native_profile_required} -> "Native profile required"
+      end
 
-    {:noreply,
-     assign(socket, setup_error: if(result == :ok, do: nil, else: "Native profile required"))}
+    {:noreply, assign(socket, setup_error: error)}
   end
+
+  def handle_event("select_model", _, socket), do: {:noreply, socket}
 
   def handle_event("configure", params, socket) do
     settings =
@@ -558,7 +564,12 @@ defmodule ChatWeb.ChatLive do
   defp ms(us), do: "#{div(us, 1000)} ms"
 
   defp system_memory_gb do
-    case System.cmd("sysctl", ["-n", "hw.memsize"], stderr_to_stdout: true) do
+    env = for {name, _} <- System.get_env(), do: {name, nil}
+
+    case System.cmd("/usr/sbin/sysctl", ["-n", "hw.memsize"],
+           stderr_to_stdout: true,
+           env: env
+         ) do
       {bytes, 0} -> String.to_integer(String.trim(bytes)) / 1_073_741_824
       _ -> nil
     end
@@ -671,11 +682,11 @@ defmodule ChatWeb.ChatLive do
         </div>
       </section>
       <nav aria-label="Standalone transports" class="text-sm underline">
-        <a href="https://github.com/flowcopilot/audioflow/tree/feat/parallel-issue-integration/examples/rtvi-client">Official Pipecat SDK / RTVI client setup</a>
+        <a href="https://github.com/flowcopilot/audioflow/tree/main/examples/rtvi-client">Official Pipecat SDK / RTVI client setup</a>
         ·
-        <a href="https://github.com/flowcopilot/audioflow/blob/feat/parallel-issue-integration/examples/telephony-loopback.exs">Paced telephony loopback setup</a>
+        <a href="https://github.com/flowcopilot/audioflow/blob/main/examples/telephony-loopback.exs">Paced telephony loopback setup</a>
         ·
-        <a href="https://github.com/flowcopilot/audioflow/blob/feat/parallel-issue-integration/examples/network/README.md">Encoded WebRTC / LiveAvatar setup</a>
+        <a href="https://github.com/flowcopilot/audioflow/blob/main/examples/network/README.md">Encoded WebRTC / LiveAvatar setup</a>
         <p>
           Standalone encoded WebRTC needs AUDIOFLOW_WEBRTC=1 and OpenSSL; it negotiates local peers, not a Session PCM bridge. LiveAvatar LITE requires LIVEAVATAR_API_KEY, LIVEAVATAR_AVATAR_ID and finite 24 kHz PCM; no provider verification is claimed.
         </p>

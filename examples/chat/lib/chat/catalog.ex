@@ -97,14 +97,13 @@ defmodule Chat.Catalog do
   def voices, do: @voices
   def tts_memory_gb, do: @tts_memory_gb
 
-  def fetch!(:stt, id),
-    do: Enum.find(@stt, &(&1.id == id)) || raise(ArgumentError, "unknown STT model #{id}")
+  def fetch(:stt, id), do: Enum.find(@stt, &(&1.id == id))
+  def fetch(:llm, id), do: Enum.find(@llm, &(&1.id == id))
+  def fetch(:voice, id), do: Enum.find(@voices, &(&1.id == id))
+  def fetch(_, _), do: nil
 
-  def fetch!(:llm, id),
-    do: Enum.find(@llm, &(&1.id == id)) || raise(ArgumentError, "unknown LLM #{id}")
-
-  def fetch!(:voice, id),
-    do: Enum.find(@voices, &(&1.id == id)) || raise(ArgumentError, "unknown voice #{id}")
+  def fetch!(stage, id),
+    do: fetch(stage, id) || raise(ArgumentError, "unknown #{stage} selection #{inspect(id)}")
 
   @doc "The largest STT, LLM, and TTS combination, in GB."
   def max_memory_gb,

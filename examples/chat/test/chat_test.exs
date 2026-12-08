@@ -9,7 +9,7 @@ defmodule ChatTest do
   test "Linux demo has no model process and runs a complete session" do
     refute Chat.Engine.native?()
     refute Code.ensure_loaded?(EMLX)
-    assert Chat.Engine.adapter(:llm) == nil
+    refute Process.whereis(Chat.LocalEngine)
     assert {:error, :native_profile_required} = Chat.Engine.select(:llm, "qwen3-1.7b")
     assert {:ok, options} = Chat.Setup.options(Chat.Setup.defaults())
     {:ok, session} = AudioFlow.start_session(options)
@@ -76,9 +76,13 @@ defmodule ChatTest do
   end
 
   test "actual LiveView controls submit, configure, record, download and delete" do
-    {:ok, view, html} = live(build_conn(), "/")
+    {:ok, view, html} = live(%{build_conn() | host: "localhost"}, "/")
     assert html =~ "Synthetic demo"
     assert html =~ "No inference"
+
+    assert render_change(view, "select_model", %{"_target" => ["stt"], "stt" => "unknown"}) =~
+             "Select a model or voice from the list"
+
     view |> element("#configuration") |> render_submit(%{"mode" => "remote"})
     assert render(view) =~ "Missing server environment"
     assert render(view) =~ "Active: demo"
@@ -124,7 +128,7 @@ defmodule ChatTest do
   end
 
   test "LiveView forwards real progress, rejects stale tokens and cancels active generation" do
-    {:ok, view, _} = live(build_conn(), "/")
+    {:ok, view, _} = live(%{build_conn() | host: "localhost"}, "/")
     session = :sys.get_state(view.pid).socket.assigns.session
     owner = self()
 
@@ -154,7 +158,7 @@ defmodule ChatTest do
   end
 
   test "LiveView survives recording overflow and rejects invalid microphone data" do
-    {:ok, view, _} = live(build_conn(), "/")
+    {:ok, view, _} = live(%{build_conn() | host: "localhost"}, "/")
     render_click(view, "capture")
 
     :sys.replace_state(view.pid, fn state ->

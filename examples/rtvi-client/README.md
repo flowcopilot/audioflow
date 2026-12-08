@@ -28,6 +28,8 @@ sample; configure host origin/cookie policy for deployment.
 For an offline Demo endpoint, from the repository root:
 `MIX_ENV=test mix run --no-halt examples/rtvi-client/server.exs`.
 It prints a loopback port to enter in the page. Demo returns silent PCM.
+The endpoint accepts the browser sample on port 5173 only. If you start Vite
+on a different port, set `RTVI_UI_PORT` on the Demo endpoint to the same port.
 
 ## Validate
 
