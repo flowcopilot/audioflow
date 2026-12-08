@@ -142,10 +142,11 @@ defmodule AudioFlow.TranscriptionTest do
     test "voice detection sends only utterances, at their input offsets" do
       owner = self()
       frame = fn level, count -> :binary.copy(<<level::little-signed-16>>, 512 * count) end
-      # 32 ms frames: 10 silent, 10 speech, 20 silent, 10 speech, 10 silent.
+      # 32 ms frames, with a partial speech frame at the end.
       data =
         frame.(0, 10) <>
-          frame.(32_000, 10) <> frame.(0, 20) <> frame.(32_000, 10) <> frame.(0, 10)
+          frame.(32_000, 10) <>
+          frame.(0, 20) <> frame.(32_000, 10) <> binary_part(frame.(32_000, 1), 0, 512)
 
       stt =
         function(fn audio, emit ->
@@ -163,7 +164,7 @@ defmodule AudioFlow.TranscriptionTest do
       assert [first, second] = transcript.segments
       assert first.start_ms == 320
       assert second.start_ms == 1280
-      assert first.end_ms > 640 and second.end_ms > 1600
+      assert first.end_ms > 640 and second.end_ms == 1616
     end
 
     test "the first failing section stops the work" do
@@ -214,5 +215,22 @@ defmodule AudioFlow.TranscriptionTest do
                "01:01:01.001 --> 01:01:02.000\nBye.\n"
 
     assert_raise ArgumentError, fn -> Transcript.to_srt(Transcript.new([%Segment{text: "x"}])) end
+  end
+
+  test "WAV reads extensible PCM with the format chunk after the data" do
+    data = <<10::little-signed-16, -10::little-signed-16>>
+    guid_tail = <<0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113>>
+    header = <<"RIFF", 64::little-32, "WAVE", "data", 4::little-32, data::binary>>
+
+    format =
+      <<"fmt ", 40::little-32, 0xFFFE::little-16, 1::little-16, 16_000::little-32,
+        32_000::little-32, 2::little-16, 16::little-16, 22::little-16, 16::little-16,
+        0::little-32>>
+
+    assert {:ok, %Audio{data: ^data, sample_rate: 16_000}} =
+             Wav.decode(header <> format <> <<1::little-32, guid_tail::binary>>)
+
+    assert {:error, :unsupported_wav} =
+             Wav.decode(header <> format <> <<3::little-32, guid_tail::binary>>)
   end
 end

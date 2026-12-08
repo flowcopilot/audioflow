@@ -49,11 +49,13 @@ defmodule AudioFlow.InputProcessingTest do
   end
 
   test "semantic incomplete joins resumed speech until completion or bounded silence" do
-    state = input(turn_detector: {Turn, owner: self(), probability: 0.1})
+    state = input(turn_detector: {Turn, owner: self(), probability: 0.1}, turn_retry_ms: 96)
     {[:speech_started], state} = VoiceInput.push(state, audio(frame(32_000) <> frame(0)))
     assert_receive {:semantic_audio, %Audio{data: pcm}}
     assert pcm == frame(32_000) <> frame(0)
     {[], state} = VoiceInput.push(state, audio(frame(32_000) <> frame(0)))
+    assert_receive {:semantic_audio, %Audio{data: resumed}}
+    assert resumed == :binary.copy(frame(32_000) <> frame(0), 2)
     assert state.speaking?
 
     {[{:utterance, result, :semantic_limit}], _} =

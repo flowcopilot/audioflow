@@ -163,16 +163,9 @@ defmodule AudioFlow.VoiceInput do
   end
 
   def push(%__MODULE__{} = state, %Audio{} = audio) do
-    unless Audio.valid?(audio) and audio.sample_rate == state.rate,
-      do: raise(ArgumentError, "input must be valid PCM at #{state.rate} Hz")
-
-    if byte_size(audio.data) > 960_000,
-      do: raise(ArgumentError, "input chunk exceeds 960000 bytes")
-
-    push(state, audio, %Audio{
-      sample_rate: audio.sample_rate,
-      data: :binary.copy(<<0>>, byte_size(audio.data))
-    })
+    validate_audio!(state, audio)
+    reference = if state.preprocessor, do: :binary.copy(<<0>>, byte_size(audio.data)), else: <<>>
+    push_data(state, audio.data, reference)
   end
 
   @doc "Push captured PCM with equally sized, aligned mono speaker-reference PCM."
@@ -181,18 +174,27 @@ defmodule AudioFlow.VoiceInput do
         %Audio{sample_rate: rate, data: data} = audio,
         %Audio{} = reference
       ) do
-    unless rate == state.rate and Audio.valid?(audio),
-      do: raise(ArgumentError, "input must be valid PCM at #{state.rate} Hz")
-
-    if byte_size(data) > 960_000, do: raise(ArgumentError, "input chunk exceeds 960000 bytes")
+    validate_audio!(state, audio)
 
     unless Audio.valid?(reference) and reference.sample_rate == rate and
              byte_size(reference.data) == byte_size(data),
            do: raise(ArgumentError, "reference must match capture format and length")
 
+    push_data(state, data, if(state.preprocessor, do: reference.data, else: <<>>))
+  end
+
+  defp validate_audio!(state, audio) do
+    unless Audio.valid?(audio) and audio.sample_rate == state.rate,
+      do: raise(ArgumentError, "input must be valid PCM at #{state.rate} Hz")
+
+    if byte_size(audio.data) > 960_000,
+      do: raise(ArgumentError, "input chunk exceeds 960000 bytes")
+  end
+
+  defp push_data(state, data, reference) do
     consume(
       state.pending <> data,
-      %{state | pending: <<>>, reference_pending: state.reference_pending <> reference.data},
+      %{state | pending: <<>>, reference_pending: state.reference_pending <> reference},
       []
     )
   end
@@ -205,11 +207,7 @@ defmodule AudioFlow.VoiceInput do
       else
         padding = :binary.copy(<<0>>, state.frame_bytes - byte_size(state.pending))
 
-        consume(
-          state.pending <> padding,
-          %{state | pending: <<>>, reference_pending: state.reference_pending <> padding},
-          []
-        )
+        push_data(state, padding, if(state.preprocessor, do: padding, else: <<>>))
       end
 
     if state.speaking? do
@@ -221,18 +219,17 @@ defmodule AudioFlow.VoiceInput do
   end
 
   defp consume(data, state, events) when byte_size(data) < state.frame_bytes,
-    do: {Enum.reverse(events), %{state | pending: :binary.copy(data)}}
+    do:
+      {Enum.reverse(events),
+       %{
+         state
+         | pending: :binary.copy(data),
+           reference_pending: :binary.copy(state.reference_pending)
+       }}
 
   defp consume(data, state, events) do
     frame = :binary.copy(binary_part(data, 0, state.frame_bytes))
     rest = binary_part(data, state.frame_bytes, byte_size(data) - state.frame_bytes)
-
-    frame_bytes = state.frame_bytes
-
-    <<reference::binary-size(^frame_bytes), reference_rest::binary>> =
-      state.reference_pending
-
-    state = %{state | reference_pending: reference_rest}
 
     {frame, state} =
       case state.preprocessor do
@@ -240,6 +237,11 @@ defmodule AudioFlow.VoiceInput do
           {frame, state}
 
         {module, processor_state} ->
+          frame_bytes = state.frame_bytes
+
+          <<reference::binary-size(^frame_bytes), reference_rest::binary>> =
+            state.reference_pending
+
           {processed, processor_state} =
             module.process(
               %Audio{data: frame, sample_rate: state.rate},
@@ -251,7 +253,8 @@ defmodule AudioFlow.VoiceInput do
                    byte_size(processed.data) == state.frame_bytes,
                  do: raise(ArgumentError, "preprocessor changed PCM format or frame length")
 
-          {processed.data, %{state | preprocessor: {module, processor_state}}}
+          {processed.data,
+           %{state | preprocessor: {module, processor_state}, reference_pending: reference_rest}}
       end
 
     {probability, detector_state} =
@@ -288,7 +291,8 @@ defmodule AudioFlow.VoiceInput do
       state
       | frames: [frame | state.frames],
         frame_count: state.frame_count + 1,
-        silence_count: silence
+        silence_count: silence,
+        semantic_checked_at: semantic_check_frame(state, silence)
     }
 
     reason =
@@ -308,6 +312,9 @@ defmodule AudioFlow.VoiceInput do
       {[], state}
     end
   end
+
+  defp semantic_check_frame(_state, 0), do: 0
+  defp semantic_check_frame(state, _silence), do: state.semantic_checked_at
 
   defp start_speech(state) do
     state = %{
@@ -356,7 +363,9 @@ defmodule AudioFlow.VoiceInput do
     }
 
     {pid, monitor} =
-      spawn_monitor(fn -> send(owner, {token, safe_predict(module, audio, model_state)}) end)
+      spawn_monitor(fn ->
+        send(owner, {token, safe_predict(module, audio, model_state, state.semantic.timeout)})
+      end)
 
     result =
       receive do
@@ -378,8 +387,10 @@ defmodule AudioFlow.VoiceInput do
     result
   end
 
-  defp safe_predict(module, audio, model_state) do
-    module.predict(audio, model_state)
+  defp safe_predict(module, audio, model_state, timeout) do
+    if function_exported?(module, :predict, 3),
+      do: module.predict(audio, model_state, timeout),
+      else: module.predict(audio, model_state)
   rescue
     _ -> :error
   catch
