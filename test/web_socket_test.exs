@@ -121,7 +121,8 @@ defmodule AudioFlow.WebSocketTest do
               Process.sleep(:infinity)
             end)
           ),
-        max_chunk_bytes: 4
+        max_chunk_bytes: 4,
+        max_text_bytes: 64
       )
 
     ready(socket)
@@ -135,6 +136,8 @@ defmodule AudioFlow.WebSocketTest do
     assert_json(socket, %{"type" => "error", "reason" => "invalid_message"})
     Client.send_json(socket, %{type: "dance"})
     assert_json(socket, %{"type" => "error", "reason" => "invalid_message"})
+    Client.send_json(socket, %{type: "text", text: String.duplicate("x", 64)})
+    assert_json(socket, %{"type" => "error", "reason" => "message_too_large"})
 
     Client.send_json(socket, %{type: "text", text: "one"})
     assert_json(socket, %{"type" => "turn_started", "turn" => 1})
@@ -143,6 +146,17 @@ defmodule AudioFlow.WebSocketTest do
     assert_json(socket, %{"type" => "error", "reason" => "busy"})
     Client.send_json(socket, %{type: "clear_history"})
     assert_json(socket, %{"type" => "error", "reason" => "busy"})
+  end
+
+  test "a turn error uses a public wire reason" do
+    llm = function(fn _, _ -> {:error, {:provider_failure, "private diagnostic"}} end)
+    socket = connect(session: Keyword.put(Demo.options(), :llm, llm))
+    ready(socket)
+    Client.send_json(socket, %{type: "text", text: "Hi"})
+
+    assert_json(socket, %{"type" => "turn_started", "turn" => 1})
+    assert_json(socket, %{"type" => "flush"})
+    assert_json(socket, %{"type" => "error", "reason" => "session_failed", "turn" => 1})
   end
 
   test "cancel flushes playback and drops output from the old turn" do

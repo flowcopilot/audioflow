@@ -100,6 +100,14 @@ defmodule AudioFlow.Telephony.WebSocket do
   defp stream_message(%{"event" => "media", "media" => %{"payload" => payload} = media}, state)
        when is_binary(payload) do
     cond do
+      state.provider == :twilio and media["track"] == "outbound" ->
+        # Twilio numbers all media in wire order, including outbound audio.
+        chunk = chunk_number(media["chunk"])
+
+        if ordered_twilio_chunk?(chunk, state.last_chunk),
+          do: {:ok, %{state | last_chunk: chunk}},
+          else: fail(:unordered_media, state)
+
       media["track"] == "outbound" ->
         {:ok, state}
 
@@ -141,10 +149,13 @@ defmodule AudioFlow.Telephony.WebSocket do
   defp accept_media(chunk, bytes, %{provider: :telnyx} = state), do: reorder(chunk, bytes, state)
 
   defp accept_media(chunk, bytes, state) do
-    if state.last_chunk == nil or chunk == state.last_chunk + 1,
+    if ordered_twilio_chunk?(chunk, state.last_chunk),
       do: deliver(chunk, bytes, state),
       else: fail(:unordered_media, state)
   end
+
+  defp ordered_twilio_chunk?(chunk, last),
+    do: chunk != nil and (last == nil or chunk == last + 1)
 
   # Start at chunk 1 even if the first packet received is chunk 2.
   # First copy wins; stale/duplicate packets never enter the resampler twice.
@@ -237,16 +248,23 @@ defmodule AudioFlow.Telephony.WebSocket do
 
   def handle_info({__MODULE__, :gap_timeout, _}, state), do: {:ok, state}
 
-  def handle_info({PCM, :push, _key, audio, {from, tag}}, state)
-      when audio.sample_rate not in [8000, 16_000] do
-    send(from, {tag, {:error, :unsupported_telephony_output_rate}})
-    {:ok, state}
-  end
+  def handle_info({PCM, :push, key, audio, {from, tag}} = message, state) do
+    cond do
+      not PCM.current_output?(state.pcm, key) ->
+        send(from, {tag, {:error, :stale_turn}})
+        {:ok, state}
 
-  def handle_info({PCM, :push, _key, audio, {from, tag}}, state)
-      when byte_size(audio.data) > state.max_playout_packets * 640 do
-    send(from, {tag, {:error, :telephony_output_too_large}})
-    fail(:playout_limit, state)
+      audio.sample_rate not in [8000, 16_000] ->
+        send(from, {tag, {:error, :unsupported_telephony_output_rate}})
+        {:ok, state}
+
+      byte_size(audio.data) > state.max_playout_packets * div(audio.sample_rate, 25) ->
+        send(from, {tag, {:error, :telephony_output_too_large}})
+        fail(:playout_limit, state)
+
+      true ->
+        translate(PCM.handle_info(message, state.pcm), state)
+    end
   end
 
   def handle_info(_, %{pcm: nil} = state), do: {:ok, state}
@@ -264,17 +282,23 @@ defmodule AudioFlow.Telephony.WebSocket do
   defp translate({:stop, reason, close, pcm}, state),
     do: {:stop, reason, close, %{state | pcm: pcm}}
 
-  defp translate({:push, [{:text, data}] = frames, pcm}, state) do
-    case JSON.decode!(data) do
-      %{"type" => "error", "reason" => reason} ->
-        {:stop, {:session_error, reason}, {1011, "audio session failed"}, %{state | pcm: pcm}}
+  defp translate({:push, frames, pcm}, state) do
+    error =
+      Enum.find_value(frames, fn
+        {:text, data} ->
+          case JSON.decode!(data) do
+            %{"type" => "error", "reason" => reason} -> reason
+            _ -> nil
+          end
 
-      _ ->
-        translate_frames(frames, pcm, state)
-    end
+        _ ->
+          nil
+      end)
+
+    if error,
+      do: {:stop, {:session_error, error}, {1011, "audio session failed"}, %{state | pcm: pcm}},
+      else: translate_frames(frames, pcm, state)
   end
-
-  defp translate({:push, frames, pcm}, state), do: translate_frames(frames, pcm, state)
 
   defp translate_frames(frames, pcm, state) do
     {frames, state} =

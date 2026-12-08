@@ -99,7 +99,7 @@ defmodule AudioFlow.TelephonyReorderTest do
   test "output pacing emits one 20ms packet per tick and flush drops queued audio" do
     state = start()
     ref = make_ref()
-    state = %{state | pcm: %{state.pcm | turn: {ref, 1}}}
+    state = %{state | pcm: %{state.pcm | turn: {ref, 1}, output_turn: ref}}
     tag = make_ref()
     key = {state.pcm.session, ref}
     audio = %AudioFlow.Audio{sample_rate: 8000, data: :binary.copy(<<0>>, 960)}
@@ -133,16 +133,28 @@ defmodule AudioFlow.TelephonyReorderTest do
   test "output queue has a hard packet cap" do
     state = start(max_playout_packets: 1)
     ref = make_ref()
-    state = %{state | pcm: %{state.pcm | turn: {ref, 1}}}
-    audio = %AudioFlow.Audio{sample_rate: 8000, data: :binary.copy(<<0>>, 640)}
+    state = %{state | pcm: %{state.pcm | turn: {ref, 1}, output_turn: ref}}
+    audio = %AudioFlow.Audio{sample_rate: 8000, data: :binary.copy(<<0>>, 322)}
+    tag = make_ref()
 
-    assert {:stop, {:protocol_error, :playout_limit}, _, state} =
+    assert {:ok, ^state} =
              Handler.handle_info(
-               {AudioFlow.WebSocket, :push, {state.pcm.session, ref}, audio,
-                {self(), make_ref()}},
+               {AudioFlow.WebSocket, :push, {state.pcm.session, make_ref()}, audio,
+                {self(), tag}},
                state
              )
 
+    assert_receive {^tag, {:error, :stale_turn}}
+
+    tag = make_ref()
+
+    assert {:stop, {:protocol_error, :playout_limit}, _, state} =
+             Handler.handle_info(
+               {AudioFlow.WebSocket, :push, {state.pcm.session, ref}, audio, {self(), tag}},
+               state
+             )
+
+    assert_receive {^tag, {:error, :telephony_output_too_large}}
     assert :queue.is_empty(state.playout) and state.playout_timer == nil
   end
 end

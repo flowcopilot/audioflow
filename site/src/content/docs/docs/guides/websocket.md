@@ -27,7 +27,8 @@ as `bandit`. AudioFlow uses them only for development and tests.
 
 The client sends binary frames of mono s16le PCM at the input rate (16 kHz by
 default). Each frame must contain whole samples, and it must not be larger
-than `:max_chunk_bytes` (64,000). Text frames are JSON commands:
+than `:max_chunk_bytes` (64,000). Text frames are JSON commands. They must not be
+larger than `:max_text_bytes` (64,000).
 
 | Command | Effect |
 | --- | --- |
@@ -52,7 +53,8 @@ event for an STT segment also has `start_ms`, `end_ms` and `words`. See
 [Transcription](../transcription/). When the client receives `flush`,
 it must discard its queued playback. After a cancellation, the connection
 drops output from the old turn. An invalid client message gets an `error`
-event, and the connection stays open.
+event, and the connection stays open. Error events use public reason codes
+without provider or runtime details.
 
 The browser example uses the Demo adapters. Hold the button to speak, or type
 a message:

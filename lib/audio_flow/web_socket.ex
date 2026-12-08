@@ -25,6 +25,7 @@ defmodule AudioFlow.WebSocket do
     * `:sample_rate` - input sample rate (16,000). With a detector, the rate
       must match the detector rate.
     * `:max_chunk_bytes` - largest binary input frame (64,000).
+    * `:max_text_bytes` - largest JSON command frame (64,000).
     * `:max_buffer_bytes` - largest committed utterance (960,000).
 
   ## Client messages
@@ -98,6 +99,7 @@ defmodule AudioFlow.WebSocket do
   @limits_schema [
     sample_rate: [type: :pos_integer, default: 16_000],
     max_chunk_bytes: [type: :pos_integer, default: 64_000],
+    max_text_bytes: [type: :pos_integer, default: 64_000],
     max_buffer_bytes: [type: :pos_integer, default: 960_000]
   ]
 
@@ -124,11 +126,13 @@ defmodule AudioFlow.WebSocket do
       input: input,
       rate: rate,
       max_chunk_bytes: limits[:max_chunk_bytes],
+      max_text_bytes: limits[:max_text_bytes],
       max_buffer_bytes: limits[:max_buffer_bytes],
       buffer: [],
       buffer_bytes: 0,
       turn: nil,
       next_turn: 1,
+      output_turn: nil,
       output_rate: nil
     }
 
@@ -180,16 +184,19 @@ defmodule AudioFlow.WebSocket do
     end
   end
 
-  def handle_in({data, opcode: :text}, state) do
+  def handle_in({data, opcode: :text}, state) when byte_size(data) <= state.max_text_bytes do
     case JSON.decode(data) do
       {:ok, %{"type" => type} = message} -> reply(command(type, message, state))
       _ -> reply([error(nil, :invalid_message)], state)
     end
   end
 
+  def handle_in({_data, opcode: :text}, state),
+    do: reply([error(nil, :message_too_large)], state)
+
   @impl WebSock
   def handle_info({__MODULE__, :push, {session, ref}, audio, {from, tag}}, state) do
-    if state.session == session and match?({^ref, _}, state.turn) do
+    if current_output?(state, {session, ref}) do
       send(from, {tag, :ok})
       {format, state} = output_format(audio.sample_rate, state)
       reply(format ++ [{:binary, audio.data}], state)
@@ -199,8 +206,12 @@ defmodule AudioFlow.WebSocket do
     end
   end
 
-  def handle_info({__MODULE__, :flush, {session, _ref}}, %{session: session} = state),
-    do: reply([json(%{type: :flush})], state)
+  def handle_info(
+        {__MODULE__, :flush, {session, ref}},
+        %{session: session, output_turn: ref} = state
+      )
+      when is_reference(ref),
+      do: reply(flush_frames(state))
 
   def handle_info({AudioFlow, session, ref, event}, %{session: session, turn: {ref, id}} = state) do
     case event do
@@ -233,6 +244,12 @@ defmodule AudioFlow.WebSocket do
 
   # Events from a cancelled or finished turn, and unrelated messages.
   def handle_info(_message, state), do: {:ok, state}
+
+  @doc false
+  def current_output?(%{session: session, output_turn: ref, turn: {ref, _}}, {session, ref}),
+    do: true
+
+  def current_output?(_state, _key), do: false
 
   @impl WebSock
   def terminate(_reason, %{session: session}) when is_pid(session) do
@@ -292,7 +309,9 @@ defmodule AudioFlow.WebSocket do
     case AudioFlow.submit(state.session, input) do
       {:ok, ref} ->
         id = state.next_turn
-        {[json(%{type: :turn_started, turn: id})], %{state | turn: {ref, id}, next_turn: id + 1}}
+
+        {[json(%{type: :turn_started, turn: id})],
+         %{state | turn: {ref, id}, next_turn: id + 1, output_turn: ref}}
 
       {:error, reason} ->
         {[error(nil, reason)], state}
@@ -307,8 +326,15 @@ defmodule AudioFlow.WebSocket do
         {{:error, reason}, turn} -> [error(turn && elem(turn, 1), reason)]
       end
 
-    {frames, %{state | turn: nil}}
+    # This command can share a callback with a new submission. Clear the old
+    # playback before returning its new turn. The queued flush is now obsolete.
+    {flush, state} = flush_frames(state)
+    {frames ++ flush, %{state | turn: nil}}
   end
+
+  defp flush_frames(%{output_turn: nil} = state), do: {[], state}
+
+  defp flush_frames(state), do: {[json(%{type: :flush})], %{state | output_turn: nil}}
 
   defp output_format(rate, %{output_rate: rate} = state), do: {[], state}
 
@@ -320,8 +346,22 @@ defmodule AudioFlow.WebSocket do
     json(if turn, do: Map.put(message, :turn, turn), else: message)
   end
 
-  defp reason_text(reason) when is_atom(reason), do: Atom.to_string(reason)
-  defp reason_text(reason), do: inspect(reason)
+  defp reason_text(reason)
+       when reason in [
+              :busy,
+              :chunk_too_large,
+              :empty_input,
+              :input_too_large,
+              :invalid_audio,
+              :invalid_message,
+              :message_too_large,
+              :output_too_large,
+              :timeout
+            ],
+       do: Atom.to_string(reason)
+
+  defp reason_text({:unsupported_input, _}), do: "unsupported_input"
+  defp reason_text(_reason), do: "session_failed"
 
   defp json(message), do: {:text, JSON.encode!(message)}
 
