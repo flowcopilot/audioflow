@@ -27,7 +27,7 @@ defmodule AudioFlowUI.Graphs do
 
   def get(id), do: GenServer.call(__MODULE__, {:get, id})
 
-  @doc "Creates or replaces a graph. A supplied revision must match the saved graph."
+  @doc "Creates a graph, or replaces it only when its saved revision matches."
   def put(graph, expected_revision \\ nil) do
     with {:ok, graph} <- prepare(graph),
          do: GenServer.call(__MODULE__, {:put, graph, expected_revision})
@@ -175,9 +175,19 @@ defmodule AudioFlowUI.Graphs do
   def handle_call({:put, graph, expected_revision}, _from, state) do
     previous = state.graphs[graph["id"]]
 
-    if is_nil(expected_revision) or (previous && revision(previous) == expected_revision),
-      do: store(state, graph),
-      else: {:reply, {:error, "graph changed since it was read"}, state}
+    cond do
+      is_nil(previous) and is_nil(expected_revision) ->
+        store(state, graph)
+
+      is_nil(expected_revision) ->
+        {:reply, {:error, "a revision is required to replace a graph"}, state}
+
+      previous && revision(previous) == expected_revision ->
+        store(state, graph)
+
+      true ->
+        {:reply, {:error, "graph changed since it was read"}, state}
+    end
   end
 
   def handle_call({:create, base, graph}, _from, state) do

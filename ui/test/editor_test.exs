@@ -119,7 +119,12 @@ defmodule AudioFlowUIWeb.EditorTest do
     ])
 
     tool = %{"id" => "tool", "type" => "test.tool", "options" => %{"label" => "old"}}
-    {:ok, _} = AudioFlowUI.Graphs.put(Map.update!(voice(), "nodes", &(&1 ++ [tool])))
+
+    {:ok, _} =
+      AudioFlowUI.Graphs.edit("voice", fn graph ->
+        {:ok, Map.update!(graph, "nodes", &(&1 ++ [tool]))}
+      end)
+
     {:ok, view, _} = live(conn, "/graphs/voice")
     render_hook(view, "select", %{"node" => "tool"})
 

@@ -68,8 +68,9 @@ claude mcp add --transport http audioflow http://localhost:4100/mcp \
 | `run_graph` | Runs one text turn and returns the reply, the events, and the timing. |
 
 [Sake](https://github.com/hattoriai/sake) serves the endpoint. It rejects browser
-Origin headers. Use `get_graph` to read the graph and its `revision`. Pass that
-revision as `if_revision` to `save_graph` to prevent overwriting a newer edit.
+Origin headers. To replace a graph, use `get_graph` to read its `revision`.
+Pass that revision as `if_revision` to `save_graph`. A stale revision cannot
+overwrite a newer edit.
 The dashboard and MCP share four run slots. A graph run has a two-minute
 deadline and can return up to 4096 events.
 

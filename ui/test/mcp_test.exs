@@ -20,14 +20,19 @@ defmodule AudioFlowUI.MCPTest do
 
     partial = Map.update!(voice(), "edges", &Enum.drop(&1, -1))
 
-    assert {:ok, %{structured: %{"errors" => [~s(node "tts" has no path from an input node)]}}} =
-             call_tool(client, "save_graph", %{"graph" => partial})
+    assert {:ok,
+            %{
+              structured: %{
+                "errors" => [~s(node "tts" has no path from an input node)],
+                "revision" => revision
+              }
+            }} = call_tool(client, "save_graph", %{"graph" => partial})
 
     assert {:ok, %{is_error: true, text: ~s(node "tts" has no path from an input node)}} =
              call_tool(client, "run_graph", %{"id" => "voice", "text" => "Hi"})
 
     assert {:ok, %{structured: %{"errors" => []}}} =
-             call_tool(client, "save_graph", %{"graph" => voice()})
+             call_tool(client, "save_graph", %{"graph" => voice(), "if_revision" => revision})
 
     assert {:ok, %{structured: %{"graphs" => [%{"id" => "voice", "errors" => []}]}}} =
              call_tool(client, "list_graphs")
@@ -74,6 +79,9 @@ defmodule AudioFlowUI.MCPTest do
 
     assert {:ok, _} =
              AudioFlowUI.Graphs.edit("voice", &AudioFlowUI.GraphEdits.rename(&1, "New name"))
+
+    assert {:ok, %{is_error: true, text: "a revision is required to replace a graph"}} =
+             call_tool(client, "save_graph", %{"graph" => voice()})
 
     assert {:ok, %{is_error: true, text: "graph changed since it was read"}} =
              call_tool(client, "save_graph", %{"graph" => voice(), "if_revision" => revision})

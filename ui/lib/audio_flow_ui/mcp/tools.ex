@@ -63,12 +63,12 @@ defmodule AudioFlowUI.MCP.SaveGraph do
     no cycles, and a path from an input to each node. A node can have several sources and \
     targets. A "join" node runs once on the output of all its sources; a "stream" node runs \
     for each value. With "history", one node that accepts history gets the conversation. \
-    Call list_node_types for the types. To protect concurrent edits, pass the revision from get_graph as if_revision.\
+    Call list_node_types for the types. To replace a graph, pass the revision from get_graph as if_revision.\
     """,
     annotations: [idempotent: true]
 
   arg :graph, :any, required: true, description: "The complete graph object."
-  arg :if_revision, :string, description: "Save only when the current graph has this revision."
+  arg :if_revision, :string, description: "Required when replacing a saved graph."
 
   @impl true
   def execute(%{graph: graph} = args, _ctx) do

@@ -23,7 +23,9 @@ defmodule AudioFlowUIWeb.WebTest do
     assert has_element?(canvas, "#canvas-node-stt")
     assert has_element?(canvas, ~s([data-edge][data-from="llm"][data-to="tts"]))
 
-    {:ok, _} = AudioFlowUI.Graphs.put(Map.update!(voice(), "edges", &Enum.drop(&1, -1)))
+    {:ok, saved} = AudioFlowUI.Graphs.get("voice")
+    modified = Map.update!(saved, "edges", &Enum.drop(&1, -1))
+    {:ok, _} = AudioFlowUI.Graphs.put(modified, AudioFlowUI.Graphs.revision(saved))
     refute has_element?(canvas, ~s([data-edge][data-from="llm"][data-to="tts"]))
     assert render(canvas) =~ ~s(node &quot;tts&quot; has no path from an input node)
   end
