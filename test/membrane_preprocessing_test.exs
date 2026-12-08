@@ -15,7 +15,7 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
       end
     end
 
-    test "Membrane sink delivers aligned references to preprocessing before VAD" do
+    test "Membrane sink accepts an aligned reference before the first stream format" do
       options = %{
         session: self(),
         vad: {AudioFlow.Test.FrameDetector, []},
@@ -24,7 +24,6 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
 
       {[], state} = PCMSink.handle_init(nil, options)
       format = %Membrane.RawAudio{sample_rate: 16_000, channels: 1, sample_format: :s16le}
-      {[], state} = PCMSink.handle_stream_format(:input, format, nil, state)
       pcm = :binary.copy(<<32_000::little-signed-16>>, 512)
 
       {[], state} =
@@ -34,6 +33,7 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
           state
         )
 
+      {[], state} = PCMSink.handle_stream_format(:input, format, nil, state)
       {[], state} = PCMSink.handle_buffer(:input, %Membrane.Buffer{payload: pcm}, nil, state)
       refute state.input.speaking?
       assert state.reference == <<>>

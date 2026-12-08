@@ -45,17 +45,8 @@ defmodule AudioFlow.WebRTC.Session do
     unless is_integer(window) and window in 1..256 and is_integer(timeout) and timeout in 1..5000,
       do: raise(ArgumentError, "invalid RTP reorder limits")
 
-    {:ok, peer} =
-      WebRTC.start_link(
-        Keyword.put(
-          Keyword.take(
-            opts,
-            [:ice_servers, :negotiation_timeout_ms]
-          ),
-          :owner,
-          self()
-        )
-      )
+    peer_options = Keyword.take(opts, [:ice_servers, :negotiation_timeout_ms])
+    {:ok, peer} = WebRTC.start_link([owner: self(), video?: false] ++ peer_options)
 
     {:ok, transport} =
       Transport.start_link(
@@ -139,7 +130,7 @@ defmodule AudioFlow.WebRTC.Session do
     {:noreply, s}
   end
 
-  def handle_info({:gap, token}, %{gap: {_, token}} = s), do: fail(:rtp_gap_timeout, s)
+  def handle_info({:gap, token}, %{gap: {_, token, _}} = s), do: fail(:rtp_gap_timeout, s)
 
   def handle_info({Transport, transport, {:error, reason}}, %{transport: transport} = s),
     do: fail({:output, reason}, s)
@@ -219,18 +210,30 @@ defmodule AudioFlow.WebRTC.Session do
 
   # Waits for a missing packet while later packets are buffered.
   defp schedule_gap(s) do
+    expected = s.expected
+
     cond do
       map_size(s.reorder) == 0 ->
-        if s.gap, do: Process.cancel_timer(elem(s.gap, 0))
-        %{s | gap: nil}
+        cancel_gap(s)
 
-      s.gap == nil ->
-        token = make_ref()
-        %{s | gap: {Process.send_after(self(), {:gap, token}, s.timeout), token}}
+      match?({_, _, ^expected}, s.gap) ->
+        s
 
       true ->
-        s
+        s = cancel_gap(s)
+        token = make_ref()
+        timer = Process.send_after(self(), {:gap, token}, s.timeout)
+        %{s | gap: {timer, token, s.expected}}
     end
+  end
+
+  defp cancel_gap(s) do
+    case s.gap do
+      {timer, _, _} -> Process.cancel_timer(timer)
+      nil -> :ok
+    end
+
+    %{s | gap: nil}
   end
 
   defp handle_voice_event(s, :speech_started), do: AudioFlow.cancel(s.session)
@@ -246,7 +249,7 @@ defmodule AudioFlow.WebRTC.Session do
 
   @impl true
   def terminate(_, s) do
-    if s.gap, do: Process.cancel_timer(elem(s.gap, 0))
+    cancel_gap(s)
     # Release a Session possibly waiting for Output.finish before stopping it.
     safely(fn -> GenServer.stop(s.transport) end)
     safely(fn -> AudioFlow.stop_session(s.session) end)

@@ -27,9 +27,22 @@ defmodule AudioFlow.PCMSink do
   end
 
   @impl true
+  def handle_parent_notification({:audio_flow_reference, _audio}, _ctx, %{input: nil} = state),
+    do: {[], state}
+
+  def handle_parent_notification(
+        {:audio_flow_reference, _audio},
+        _ctx,
+        %{input: %{preprocessor: nil}} = state
+      ),
+      do: {[], state}
+
   def handle_parent_notification({:audio_flow_reference, %AudioFlow.Audio{} = audio}, _ctx, state) do
-    unless AudioFlow.Audio.valid?(audio) and audio.sample_rate == state.rate and
-             byte_size(state.reference) + byte_size(audio.data) <= state.rate * 2,
+    # The VAD rate is known before the first Membrane stream format arrives.
+    rate = state.input.rate
+
+    unless AudioFlow.Audio.valid?(audio) and audio.sample_rate == rate and
+             byte_size(state.reference) + byte_size(audio.data) <= rate * 2,
            do:
              raise(
                ArgumentError,
@@ -51,15 +64,8 @@ defmodule AudioFlow.PCMSink do
   def handle_buffer(:input, buffer, _ctx, state) do
     audio = %AudioFlow.Audio{data: buffer.payload, sample_rate: state.rate}
 
-    if state.input do
-      count = min(byte_size(state.reference), byte_size(buffer.payload))
-      <<reference::binary-size(^count), remaining::binary>> = state.reference
-      reference = reference <> :binary.copy(<<0>>, byte_size(buffer.payload) - count)
-      {events, input} = AudioFlow.VoiceInput.push(state.input, audio, %{audio | data: reference})
-      {dispatch(events, state.session), %{state | input: input, reference: remaining}}
-    else
-      {dispatch([{:utterance, audio, :buffer}], state.session), state}
-    end
+    {events, state} = capture(audio, state)
+    {dispatch(events, state.session), state}
   end
 
   @impl true
@@ -70,14 +76,36 @@ defmodule AudioFlow.PCMSink do
     {dispatch(events, state.session), %{state | input: input}}
   end
 
+  defp capture(audio, %{input: nil} = state), do: {[{:utterance, audio, :buffer}], state}
+
+  defp capture(audio, %{input: %{preprocessor: nil}} = state) do
+    {events, input} = AudioFlow.VoiceInput.push(state.input, audio)
+    {events, %{state | input: input}}
+  end
+
+  defp capture(audio, state) do
+    count = min(byte_size(state.reference), byte_size(audio.data))
+    <<reference::binary-size(^count), remaining::binary>> = state.reference
+    reference = reference <> :binary.copy(<<0>>, byte_size(audio.data) - count)
+    {events, input} = AudioFlow.VoiceInput.push(state.input, audio, %{audio | data: reference})
+    {events, %{state | input: input, reference: remaining}}
+  end
+
   defp dispatch(events, session) do
-    Enum.map(events, fn
+    Enum.flat_map(events, fn
       :speech_started ->
-        :ok = AudioFlow.cancel(session)
-        {:notify_parent, {:audio_flow_speech_started, session}}
+        speech = {:notify_parent, {:audio_flow_speech_started, session}}
+
+        case AudioFlow.cancel(session) do
+          :ok ->
+            [speech]
+
+          {:error, reason} ->
+            [speech, {:notify_parent, {:audio_flow_input, {:error, {:cancel, reason}}}}]
+        end
 
       {:utterance, audio, _reason} ->
-        {:notify_parent, {:audio_flow_input, AudioFlow.submit(session, audio)}}
+        [notify_parent: {:audio_flow_input, AudioFlow.submit(session, audio)}]
     end)
   end
 end

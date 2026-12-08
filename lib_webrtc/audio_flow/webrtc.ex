@@ -10,6 +10,7 @@ defmodule AudioFlow.WebRTC do
   relative to a shared audio/video epoch; the producer must pace calls in real
   time. No encoder, decoder, jitter buffer or playout acknowledgement is implied.
   Flush invalidates the generation key, preventing stale producers from sending.
+  Set `:video?` to false for an audio-only peer.
   """
   use GenServer
 
@@ -37,6 +38,7 @@ defmodule AudioFlow.WebRTC do
     Process.flag(:trap_exit, true)
     owner = Keyword.fetch!(opts, :owner)
     Process.monitor(owner)
+    video? = Keyword.get(opts, :video?, true)
 
     audio = %RTPCodecParameters{
       payload_type: 0,
@@ -49,11 +51,11 @@ defmodule AudioFlow.WebRTC do
       PeerConnection.start_link(
         ice_servers: Keyword.get(opts, :ice_servers, []),
         audio_codecs: [audio],
-        video_codecs: [:vp8]
+        video_codecs: if(video?, do: [:vp8], else: [])
       )
 
     tracks =
-      Map.new([:audio, :video], fn kind ->
+      Map.new(if(video?, do: [:audio, :video], else: [:audio]), fn kind ->
         track = MediaStreamTrack.new(kind)
         {:ok, _} = PeerConnection.add_track(pc, track)
         {kind, track.id}
@@ -190,7 +192,7 @@ defmodule AudioFlow.WebRTC do
     cond do
       key == nil or key != s.key -> :stale_turn
       not s.connected -> :not_connected
-      not valid?(kind, data, pts) -> :invalid_media
+      not Map.has_key?(s.tracks, kind) or not valid?(kind, data, pts) -> :invalid_media
       pts < Map.get(s.pts, kind, 0) -> :regressing_timestamp
       true -> nil
     end

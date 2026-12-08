@@ -2,9 +2,11 @@ defmodule AudioFlow.WebRTC.Transport do
   @moduledoc """
   Bounded, paced PCMU output for a WebRTC peer. Implements `AudioFlow.Output`.
   Accepts mono PCM16LE at 8 or 16 kHz, preserving resampler state across chunks.
-  Queue overflow fails the turn rather than growing latency without bound.
-  `finish/2` drains (including a padded final packet); `flush/2` discards pending
-  media. Sent RTP cannot be recalled and never implies remote playout.
+  Queue overflow fails the turn rather than growing latency without bound. One
+  extra packet is reserved for the resampler tail. `finish/2` seals the turn
+  and starts asynchronous drain. A new turn does not discard sealed media.
+  `flush/2` on the current turn discards all pending media. Sent RTP cannot be
+  recalled and never implies remote playout.
   """
   use GenServer
   @behaviour AudioFlow.Output
@@ -36,6 +38,7 @@ defmodule AudioFlow.WebRTC.Transport do
        owner: Keyword.get(opts, :owner),
        limit: limit,
        key: nil,
+       sending: nil,
        queue: :queue.new(),
        pending: <<>>,
        rate: nil,
@@ -50,13 +53,14 @@ defmodule AudioFlow.WebRTC.Transport do
 
   @impl true
   def handle_call({:start, key}, _, s) when not is_nil(key) do
-    s = clear(s)
-    result = WebRTC.start_turn(s.peer, key)
-    {:reply, result, %{s | key: key}}
+    # Session calls this in its server. Do not wait for paced playback here or
+    # in finish: cancel must remain available while RTP drains.
+    s = if s.sealed, do: s, else: discard_unsealed(s)
+    {:reply, :ok, %{reset_input(s) | key: key}}
   end
 
   def handle_call({:flush, key}, _, %{key: key} = s) do
-    WebRTC.flush(s.peer, key)
+    if s.sending, do: WebRTC.flush(s.peer, s.sending)
     {:reply, :ok, %{clear(s) | key: nil}}
   end
 
@@ -78,6 +82,7 @@ defmodule AudioFlow.WebRTC.Transport do
 
   def handle_call({:push, _, audio}, _, s) do
     case push_error(audio, s) do
+      nil when audio.data == <<>> -> {:reply, :ok, s}
       nil -> push_audio(audio, s)
       reason -> {:reply, {:error, reason}, s}
     end
@@ -91,37 +96,30 @@ defmodule AudioFlow.WebRTC.Transport do
 
     data = s.pending <> MuLaw.encode(tail)
     padding = rem(160 - rem(byte_size(data), 160), 160)
-
-    case enqueue(data <> :binary.copy(<<255>>, padding), s) do
-      {:ok, s} ->
-        # Session invokes finish inside its server. Keep draining asynchronously
-        # so that server can still accept cancellation and deadline messages.
-        {:reply, :ok, schedule(%{s | sealed: true})}
-
-      {:error, reason} ->
-        {:reply, {:error, reason}, s}
-    end
+    s = queue_bytes(s, data <> :binary.copy(<<255>>, padding))
+    {:reply, :ok, schedule(%{s | sealed: true})}
   end
 
   @impl true
   def handle_info({:tick, token}, %{timer: {_, token}} = s) do
-    {{:value, packet}, queue} = :queue.out(s.queue)
+    {{:value, {key, packet}}, queue} = :queue.out(s.queue)
 
-    case WebRTC.publish(s.peer, s.key, :audio, packet, s.pts) do
-      :ok ->
-        # Relative scheduling prevents a delayed scheduler from bursting to catch up.
-        s = %{
-          s
-          | queue: queue,
-            timer: nil,
-            pts: s.pts + 20_000,
-            next_at: System.monotonic_time(:millisecond) + 20
-        }
+    with :ok <- activate_peer(s, key),
+         :ok <- WebRTC.publish(s.peer, key, :audio, packet, s.pts) do
+      # Relative scheduling prevents a delayed scheduler from bursting to catch up.
+      s = %{
+        s
+        | queue: queue,
+          sending: key,
+          timer: nil,
+          pts: s.pts + 20_000,
+          next_at: System.monotonic_time(:millisecond) + 20
+      }
 
-        {:noreply, schedule(s)}
-
+      {:noreply, schedule(s)}
+    else
       {:error, reason} ->
-        WebRTC.flush(s.peer, s.key)
+        WebRTC.flush(s.peer, key)
         if s.owner, do: send(s.owner, {__MODULE__, self(), {:error, reason}})
         {:noreply, %{clear(s) | error: reason}}
     end
@@ -132,6 +130,9 @@ defmodule AudioFlow.WebRTC.Transport do
 
   @impl true
   def terminate(_, s), do: clear(s)
+
+  defp activate_peer(%{sending: key}, key), do: :ok
+  defp activate_peer(s, key), do: WebRTC.start_turn(s.peer, key)
 
   defp push_error(audio, s) do
     cond do
@@ -171,16 +172,19 @@ defmodule AudioFlow.WebRTC.Transport do
     if :queue.len(s.queue) + count > s.limit do
       {:error, :queue_limit}
     else
-      packets = for <<packet::binary-size(160) <- data>>, do: packet
-      rest = rem(byte_size(data), 160)
-
-      {:ok,
-       %{
-         s
-         | queue: Enum.reduce(packets, s.queue, &:queue.in/2),
-           pending: binary_part(data, byte_size(data) - rest, rest)
-       }}
+      {:ok, queue_bytes(s, data)}
     end
+  end
+
+  defp queue_bytes(s, data) do
+    queue =
+      for <<packet::binary-size(160) <- data>>, reduce: s.queue do
+        queue -> :queue.in({s.key, packet}, queue)
+      end
+
+    rest = rem(byte_size(data), 160)
+    pending = :binary.copy(binary_part(data, byte_size(data) - rest, rest))
+    %{s | queue: queue, pending: pending}
   end
 
   defp schedule(%{timer: nil} = s) do
@@ -198,16 +202,29 @@ defmodule AudioFlow.WebRTC.Transport do
 
   defp clear(s) do
     if s.timer, do: Process.cancel_timer(elem(s.timer, 0))
+    reset_input(%{s | queue: :queue.new(), timer: nil, sending: nil})
+  end
 
+  defp reset_input(s) do
     %{
       s
-      | queue: :queue.new(),
-        pending: <<>>,
+      | pending: <<>>,
         converter: %RateConverter{},
-        timer: nil,
         sealed: false,
         rate: nil,
         error: nil
     }
+  end
+
+  defp discard_unsealed(s) do
+    queue = :queue.filter(fn {key, _packet} -> key != s.key end, s.queue)
+    s = %{s | queue: queue}
+
+    if s.timer && :queue.is_empty(queue) do
+      Process.cancel_timer(elem(s.timer, 0))
+      %{s | timer: nil}
+    else
+      s
+    end
   end
 end

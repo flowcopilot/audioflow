@@ -158,7 +158,12 @@ defmodule AudioFlow.Graph.Nodes.Models do
     }
 
   defp max_new_tokens(default),
-    do: %{name: :max_new_tokens, type: :integer, default: default, description: "Reply limit."}
+    do: %{
+      name: :max_new_tokens,
+      type: :positive,
+      default: default,
+      description: "Reply limit (1–4096)."
+    }
 
   @impl true
   def adapter("whisper.stt", %{model: model} = options) do
@@ -171,7 +176,14 @@ defmodule AudioFlow.Graph.Nodes.Models do
      language: if(language == "auto", do: nil, else: language),
      revision: @whisper[model],
      serving_options: [model_options: exla()]}
+  rescue
+    error in ArgumentError -> {:error, Exception.message(error)}
   end
+
+  def adapter(type, %{max_new_tokens: count})
+      when type in ["qwen3.llm", "bumblebee.llm", "blip.vision"] and
+             (not is_integer(count) or count not in 1..4096),
+      do: {:error, "max_new_tokens must be in 1..4096"}
 
   def adapter("qwen3.llm", options) do
     prompt_options = if options[:system], do: [system: options.system], else: []
@@ -187,13 +199,15 @@ defmodule AudioFlow.Graph.Nodes.Models do
   end
 
   def adapter("bumblebee.llm", options) do
-    revision = if options[:revision], do: [revision: options.revision], else: []
+    with :ok <- validate_reference(options.model, options[:revision]) do
+      revision = if options[:revision], do: [revision: options.revision], else: []
 
-    serving(
-      {:llm, options.model, options[:revision], options.max_new_tokens},
-      fn -> language_model(options.model, revision, options.max_new_tokens) end,
-      output: &NxAdapter.sentences/1
-    )
+      serving(
+        {:llm, options.model, options[:revision], options.max_new_tokens},
+        fn -> language_model(options.model, revision, options.max_new_tokens) end,
+        output: &NxAdapter.sentences/1
+      )
+    end
   end
 
   def adapter("kokoro.tts", %{voice: voice}) do
@@ -271,6 +285,24 @@ defmodule AudioFlow.Graph.Nodes.Models do
       end,
       output: &NxAdapter.embedding/1
     )
+  end
+
+  defp validate_reference(repository, revision) do
+    cond do
+      not reference?(repository, ~r/\A[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?\z/) ->
+        {:error, "invalid Hugging Face repository name"}
+
+      revision != nil and not reference?(revision, ~r/\A[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\z/) ->
+        {:error, "invalid Hugging Face repository revision"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp reference?(value, pattern) do
+    is_binary(value) and byte_size(value) in 1..255 and Regex.match?(pattern, value) and
+      Enum.all?(String.split(value, "/"), &(&1 not in [".", ".."]))
   end
 
   defp serving(key, build, options),

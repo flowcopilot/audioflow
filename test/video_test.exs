@@ -4,6 +4,7 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
     @moduletag :tmp_dir
     @moduletag capture_log: true
     alias AudioFlow.Image
+    alias AudioFlow.Test.FFmpeg
     alias AudioFlow.Video
 
     test "RGB sources obey read demand and selection uses presentation time" do
@@ -27,7 +28,7 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
       path = Path.join(dir, "sample.mp4")
 
       {_, 0} =
-        System.cmd("ffmpeg", [
+        FFmpeg.run([
           "-v",
           "error",
           "-f",
@@ -56,7 +57,7 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
       assert Enum.all?(images, &Image.valid?/1)
 
       {reference, 0} =
-        System.cmd("ffmpeg", [
+        FFmpeg.run([
           "-v",
           "error",
           "-i",
@@ -100,6 +101,18 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
         ref = Process.monitor(source)
         assert_receive {:DOWN, ^ref, :process, ^source, _}
       end
+    end
+
+    test "a read timeout does not lose the delayed frame or block the next read" do
+      source = %AudioFlow.Test.VideoSource{owner: self(), hold_first_frame?: true}
+      {:ok, _supervisor, reader} = Video.start_link(source: source)
+      on_exit(fn -> Video.close(reader) end)
+
+      assert {:error, :timeout} = Video.next_frame(reader, 100)
+      assert_receive {:video_requested, source}
+      send(source, :produce_video)
+      assert {:ok, %Image{pts: 0}} = Video.next_frame(reader)
+      assert {:ok, %Image{pts: 1_000_000_000}} = Video.next_frame(reader)
     end
 
     test "owner exit stops a reader even when no read is pending" do
@@ -150,7 +163,7 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
       audio = Path.join(dir, "audio.mp4")
 
       {_, 0} =
-        System.cmd("ffmpeg", [
+        FFmpeg.run([
           "-v",
           "error",
           "-f",
@@ -166,6 +179,12 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
 
       {:ok, _, reader} = Video.start_link(location: audio)
       assert {:error, :no_h264_track} = Video.next_frame(reader)
+      assert :ok = Video.close(reader)
+
+      empty = Path.join(dir, "empty.mp4")
+      File.write!(empty, <<24::32, "ftypisom", 0::32, "isommp41", 8::32, "moov">>)
+      {:ok, _, reader} = Video.start_link(location: empty)
+      assert {:error, :no_h264_track} = Video.next_frame(reader, 1000)
       assert :ok = Video.close(reader)
 
       {:ok, _, reader} = Video.start_link(location: Path.join(dir, "missing.mp4"))
