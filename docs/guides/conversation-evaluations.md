@@ -40,7 +40,7 @@ untouched. For graphs with several text-producing nodes, select the reply with
 `node: "reply-node-id"`.
 
 A failed/cancelled turn, submission error, timeout, or mismatched expectation
-raises `ExUnit.AssertionError` with the step number. Timeout is a per-turn wall
+raises `AudioFlow.Evaluation.Conversation.Error` with the step number. Timeout is a per-turn wall
 clock deadline and cancels the turn. Results include raw nonterminal events and
 terminal metrics for further assertions. The caller manages session cleanup.
 

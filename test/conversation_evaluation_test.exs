@@ -101,11 +101,11 @@ defmodule AudioFlow.ConversationEvaluationTest do
     session = start({Function, run: fn _, emit -> emit.("hello") end})
     send(self(), :unrelated)
 
-    assert_raise ExUnit.AssertionError, ~r/step 1: reply/, fn ->
+    assert_raise Conversation.Error, ~r/step 1: reply/, fn ->
       Conversation.run!(session, [%{input: "hi", reply: "wrong"}])
     end
 
-    assert_raise ExUnit.AssertionError, ~r/tool calls/, fn ->
+    assert_raise Conversation.Error, ~r/tool calls/, fn ->
       Conversation.run!(session, [%{input: "hi", tools: [{"missing", %{}}]}], observer: observer)
     end
 
@@ -123,13 +123,13 @@ defmodule AudioFlow.ConversationEvaluationTest do
   test "adapter failures and deadline expiry are failures, and expiry cancels the turn" do
     session = start({Function, run: fn _, _ -> {:error, :offline} end})
 
-    assert_raise ExUnit.AssertionError, ~r/turn failed/, fn ->
+    assert_raise Conversation.Error, ~r/turn failed/, fn ->
       Conversation.run!(session, [%{input: "hi"}])
     end
 
     session = start({Function, run: fn _, _ -> Process.sleep(:infinity) end})
 
-    assert_raise ExUnit.AssertionError, ~r/timed out/, fn ->
+    assert_raise Conversation.Error, ~r/timed out/, fn ->
       Conversation.run!(session, [%{input: "hi"}], timeout_ms: 10)
     end
 

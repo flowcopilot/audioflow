@@ -21,6 +21,11 @@ defmodule AudioFlow.Evaluation.Conversation do
   alias AudioFlow.Text
   alias AudioFlow.Tool
 
+  defmodule Error do
+    @moduledoc "Raised when a conversation evaluation step fails."
+    defexception [:message]
+  end
+
   @doc "Wrap tool definitions, returning `{tools, observer_reference}` for this process."
   def observe_tools(definitions) do
     owner = self()
@@ -43,7 +48,7 @@ defmodule AudioFlow.Evaluation.Conversation do
     {tools, ref}
   end
 
-  @doc "Run steps and assert their expectations, raising ExUnit.AssertionError on failure."
+  @doc "Run steps and assert their expectations, raising Error on failure."
   def run!(session, steps, options \\ []) do
     timeout = Keyword.get(options, :timeout_ms, 5_000)
 
@@ -133,5 +138,5 @@ defmodule AudioFlow.Evaluation.Conversation do
   defp matches?(_, _), do: raise(ArgumentError, "reply must be a string, regex, or predicate")
 
   defp fail!(index, message),
-    do: raise(ExUnit.AssertionError, message: "conversation step #{index}: #{message}")
+    do: raise(Error, message: "conversation step #{index}: #{message}")
 end
