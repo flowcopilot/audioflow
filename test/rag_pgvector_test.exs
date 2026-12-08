@@ -115,7 +115,7 @@ defmodule AudioFlow.RAGPgvectorTest do
                connection: conn,
                collection: "missing",
                limit: 5,
-               max_distance: 2.0
+               max_distance: 2
              )
   end
 

@@ -23,7 +23,7 @@ defmodule AudioFlow.RAG.Pgvector do
       JSON.encode!(vector),
       Keyword.fetch!(options, :collection),
       Keyword.fetch!(options, :limit),
-      Keyword.fetch!(options, :max_distance)
+      Keyword.fetch!(options, :max_distance) * 1.0
     ]
 
     case query.(Keyword.fetch!(options, :connection), @sql, params,
