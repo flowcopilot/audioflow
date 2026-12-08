@@ -7,6 +7,7 @@ defmodule AudioFlowUI.Application do
     children = [
       {Phoenix.PubSub, name: AudioFlowUI.PubSub},
       {Task.Supervisor, name: AudioFlowUI.Tasks},
+      AudioFlowUI.RunLimit,
       {Sake, secret_key_base: {AudioFlowUIWeb.Endpoint, :config, [:secret_key_base]}},
       AudioFlowUI.Graphs,
       AudioFlowUIWeb.Endpoint

@@ -28,23 +28,33 @@ see them.
 ```sh
 cd ui
 mix setup
+export AUDIOFLOW_UI_TOKEN="$(openssl rand -hex 32)"
 mix phx.server
 ```
 
-Open <http://localhost:4100>. Set `PORT` to use another port. The server
-listens on `127.0.0.1` only.
+Open <http://localhost:4100>. Enter `audioflow` as the username and the value of
+`AUDIOFLOW_UI_TOKEN` as the password. Set `PORT` to use another port. The server
+listens on `127.0.0.1` only. It accepts `localhost` and `127.0.0.1` as HTTP hosts.
+
+For local development without authentication, do not set a token and start
+with `AUDIOFLOW_UI_ALLOW_UNAUTHENTICATED=1`. This setting has no effect in
+production. An empty token does not enable access. Signing keys change on each
+restart unless you set `AUDIOFLOW_UI_SECRET_KEY_BASE` to a secret of at least
+64 bytes.
 
 Graphs are JSON files in the user data directory
 (`~/Library/Application Support/audioflow_ui` on macOS). Set
 `AUDIOFLOW_UI_DATA` to use another directory. On the first start, the
-dashboard adds a demo graph.
+dashboard adds a demo graph. The store holds up to 100 graphs of 256 KiB each.
+Each graph can have up to 128 nodes and 512 edges.
 
 ## MCP
 
 Connect a coding agent to the endpoint:
 
 ```sh
-claude mcp add --transport http audioflow http://localhost:4100/mcp
+claude mcp add --transport http audioflow http://localhost:4100/mcp \
+  --header "Authorization: Bearer $AUDIOFLOW_UI_TOKEN"
 ```
 
 | Tool | Operation |
@@ -57,15 +67,12 @@ claude mcp add --transport http audioflow http://localhost:4100/mcp
 | `delete_graph` | Deletes a graph. |
 | `run_graph` | Runs one text turn and returns the reply, the events, and the timing. |
 
-[Sake](https://github.com/hattoriai/sake) serves the endpoint. It refuses
-requests from browser pages, which prevents DNS rebinding. Without a token,
-all local processes can call the endpoint. To require a token, set
-`AUDIOFLOW_UI_TOKEN`, then give the token to the client:
-
-```sh
-claude mcp add --transport http audioflow http://localhost:4100/mcp \
-  --header "Authorization: Bearer $AUDIOFLOW_UI_TOKEN"
-```
+[Sake](https://github.com/hattoriai/sake) serves the endpoint. It rejects browser
+Origin headers. To replace a graph, use `get_graph` to read its `revision`.
+Pass that revision as `if_revision` to `save_graph`. A stale revision cannot
+overwrite a newer edit.
+The dashboard and MCP share four run slots. A graph run has a two-minute
+deadline and can return up to 4096 events.
 
 ## Node types
 
@@ -94,8 +101,20 @@ A model loads on the first turn that uses it, and all sessions share it.
 The first turn can take minutes to download and compile. Set the graph
 setting `timeout_ms` to allow for this. Models run with EXLA on the CPU.
 Kokoro speaks at 24 kHz. The Whisper node converts its input to 16 kHz, so an
-`audio.resample` node between them is optional. The graph keeps the
-name of the API key variable (`api_key_env`), not the key.
+`audio.resample` node between them is optional.
+
+For `llm.req_llm`, add a named profile to the server configuration. The graph
+sets `"profile": "local"` in the node options. It does not set the endpoint,
+model, or credential variable.
+
+```elixir
+config :audio_flow, :llm_profiles, %{
+  "local" => [model: "vllm:Qwen/Qwen3-1.7B", base_url: "http://127.0.0.1:8000/v1"]
+}
+```
+
+Use `api_key_env` in the server profile when the provider requires an API key.
+
 To add node types, write an `AudioFlow.Graph.Node` module and set the list:
 
 ```elixir

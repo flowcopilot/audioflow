@@ -4,10 +4,6 @@ import Config
 config :audio_flow_ui, AudioFlowUIWeb.Endpoint,
   url: [host: "localhost"],
   adapter: Bandit.PhoenixAdapter,
-  http: [ip: {127, 0, 0, 1}, port: String.to_integer(System.get_env("PORT", "4100"))],
-  check_origin: ["//localhost", "//127.0.0.1"],
-  secret_key_base: String.duplicate("audioflow_ui_local_development_only", 2),
-  live_view: [signing_salt: "audioflow_ui"],
   pubsub_server: AudioFlowUI.PubSub
 
 config :phoenix, :json_library, Jason
@@ -37,6 +33,7 @@ case config_env() do
 
     config :audio_flow_ui,
       data_dir: Path.join(System.tmp_dir!(), "audioflow_ui_test"),
+      allow_unauthenticated: true,
       seed: false
 
     config :logger, level: :warning

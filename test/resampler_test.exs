@@ -42,5 +42,20 @@ defmodule AudioFlow.ResamplerTest do
     end
 
     assert_raise FunctionClauseError, fn -> Resampler.convert(tone(1, 8000, 0.01), 0) end
+
+    assert_raise ArgumentError, fn ->
+      Resampler.convert(%Audio{data: <<0>>, sample_rate: 8000}, 8000)
+    end
+
+    assert_raise ArgumentError, ~r/sample rates/, fn ->
+      Resampler.convert(%Audio{data: <<>>, sample_rate: 200_000}, 16_000)
+    end
+  end
+
+  test "nonstandard supported rates preserve duration and tone level" do
+    input = tone(1_000, 16_003, 0.02)
+    output = Resampler.convert(input, 16_001)
+    assert byte_size(output.data) == 638
+    assert_in_delta rms(output), rms(input), 200
   end
 end

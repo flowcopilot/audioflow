@@ -23,7 +23,10 @@ defmodule AudioFlow.Adapters.Providers.Socket do
     limit = positive!(options, :max_response_bytes, 16_777_216)
     deadline = System.monotonic_time(:millisecond) + timeout
 
-    case open(url, headers, deadline, mode: :passive) do
+    message_ref = options[:message_ref]
+    mode = if message_ref, do: :active, else: :passive
+
+    case open(url, headers, deadline, mode: mode, max_response_bytes: limit) do
       {:ok, conn, ws, ref, pending} ->
         socket = %{
           conn: conn,
@@ -33,7 +36,8 @@ defmodule AudioFlow.Adapters.Providers.Socket do
           grace: nil,
           bytes: 0,
           limit: limit,
-          decode: decode
+          decode: decode,
+          message_ref: message_ref
         }
 
         stream(socket, frames, pending, state, handler)
@@ -42,6 +46,8 @@ defmodule AudioFlow.Adapters.Providers.Socket do
         error
     end
   end
+
+  def notify(pid, ref, message), do: send(pid, {__MODULE__, ref, message})
 
   # Checks the options that `run/7` reads, for `validate_options/1` callbacks.
   def validate_options!(options) do
@@ -75,7 +81,7 @@ defmodule AudioFlow.Adapters.Providers.Socket do
            protocols: [:http1],
            transport_opts: transport
          ) do
-      {:ok, conn} -> upgrade(conn, scheme, path, headers, deadline, options[:mode])
+      {:ok, conn} -> upgrade(conn, scheme, path, headers, deadline, options)
       {:error, _} -> {:error, :connect_failed}
     end
   end
@@ -87,12 +93,14 @@ defmodule AudioFlow.Adapters.Providers.Socket do
     {scheme, port, path}
   end
 
-  defp upgrade(conn, scheme, path, headers, deadline, mode) do
+  defp upgrade(conn, scheme, path, headers, deadline, options) do
     {:ok, conn, ref} =
       check(WS.upgrade(if(scheme == :https, do: :wss, else: :ws), conn, path, headers))
 
-    {conn, status, headers, pending} = handshake(conn, ref, deadline, nil, [])
-    {:ok, conn, ws} = check(WS.new(conn, ref, status, headers, mode: mode))
+    limit = positive!(options, :max_response_bytes, 16_777_216)
+    handshake = %{status: nil, headers: [], pending: [], bytes: 0}
+    {conn, headers, pending} = handshake(conn, ref, deadline, limit, handshake)
+    {:ok, conn, ws} = check(WS.new(conn, ref, 101, headers, mode: options[:mode]))
     {:ok, conn, ws, ref, pending}
   catch
     {:provider_socket, reason} ->
@@ -101,7 +109,7 @@ defmodule AudioFlow.Adapters.Providers.Socket do
   end
 
   defp stream(socket, frames, pending, state, handler) do
-    socket = send_frames(socket, frames)
+    socket = socket |> activate() |> send_frames(frames)
     loop(socket, pending, state, handler)
   catch
     {:provider_socket, reason} -> {:error, reason}
@@ -109,7 +117,16 @@ defmodule AudioFlow.Adapters.Providers.Socket do
     Mint.HTTP.close(socket.conn)
   end
 
+  # Duplex transfers the passive connection before it activates the socket.
+  defp activate(%{message_ref: nil} = socket), do: socket
+
+  defp activate(socket) do
+    {:ok, conn} = check(Mint.HTTP.set_mode(socket.conn, :active))
+    %{socket | conn: conn}
+  end
+
   defp check({:error, _, _}), do: throw({:provider_socket, :socket_error})
+  defp check({:error, _}), do: throw({:provider_socket, :socket_error})
   defp check(result), do: result
 
   defp receive_data(conn, deadline, reason \\ :timeout) do
@@ -131,22 +148,46 @@ defmodule AudioFlow.Adapters.Providers.Socket do
     end
   end
 
-  defp handshake(conn, ref, deadline, status, headers) do
+  defp handshake(conn, ref, deadline, limit, state) do
     {conn, responses} = receive_data(conn, deadline)
 
-    {status, headers, done, data} =
-      Enum.reduce(responses, {status, headers, false, []}, fn
-        {:status, ^ref, value}, {_, h, d, rest} -> {value, h, d, rest}
-        {:headers, ^ref, value}, {s, h, d, rest} -> {s, h ++ value, d, rest}
-        {:done, ^ref}, {s, h, _, rest} -> {s, h, true, rest}
-        response, {s, h, d, rest} -> {s, h, d, rest ++ [response]}
+    case upgrade_responses(responses, ref, state, limit) do
+      {:done, state} -> {conn, state.headers, Enum.reverse(state.pending)}
+      {:more, state} -> handshake(conn, ref, deadline, limit, state)
+    end
+  end
+
+  defp upgrade_responses(responses, ref, state, limit) do
+    {state, done?} =
+      Enum.reduce(responses, {state, false}, fn
+        {:status, ^ref, status}, {state, done?} when status in 100..199 ->
+          {%{state | status: status, headers: []}, done?}
+
+        {:status, ^ref, status}, _ ->
+          throw({:provider_socket, {:http_status, status}})
+
+        {:headers, ^ref, headers}, {state, done?} ->
+          {%{state | headers: state.headers ++ headers}, done?}
+
+        {:data, ^ref, data} = response, {%{status: 101} = state, done?} ->
+          bytes = state.bytes + byte_size(data)
+          if bytes > limit, do: throw({:provider_socket, :response_too_large})
+          {%{state | pending: [response | state.pending], bytes: bytes}, done?}
+
+        {:done, ^ref}, {%{status: 101} = state, _} ->
+          {state, true}
+
+        {:done, ^ref}, {%{status: status} = state, done?} when status in 100..199 ->
+          {%{state | status: nil, headers: []}, done?}
+
+        {:done, ^ref}, _ ->
+          throw({:provider_socket, :invalid_upgrade})
+
+        _, acc ->
+          acc
       end)
 
-    cond do
-      status && status != 101 -> throw({:provider_socket, {:http_status, status}})
-      done -> {conn, status, headers, data}
-      true -> handshake(conn, ref, deadline, status, headers)
-    end
+    if done?, do: {:done, state}, else: {:more, state}
   end
 
   defp send_frames(socket, frames) do
@@ -164,11 +205,19 @@ defmodule AudioFlow.Adapters.Providers.Socket do
         _ -> {socket.deadline, :timeout}
       end
 
-    {conn, responses} = receive_data(socket.conn, deadline, reason)
-    loop(%{socket | conn: conn}, responses, state, handler)
+    case receive_event(socket, deadline, reason) do
+      {:data, conn, responses} ->
+        loop(%{socket | conn: conn}, responses, state, handler)
+
+      {:message, message} ->
+        case handle_event(socket, [], handler, {:message, message}, state) do
+          {:cont, socket, state} -> loop(socket, [], state, handler)
+          result -> result
+        end
+    end
   end
 
-  defp loop(socket, [{:data, _, data} | rest], state, handler) do
+  defp loop(%{ref: ref} = socket, [{:data, ref, data} | rest], state, handler) do
     socket = %{socket | bytes: socket.bytes + byte_size(data)}
     if socket.bytes > socket.limit, do: throw({:provider_socket, :response_too_large})
     {:ok, ws, frames} = check(WS.decode(socket.ws, data))
@@ -180,6 +229,37 @@ defmodule AudioFlow.Adapters.Providers.Socket do
   end
 
   defp loop(_, _, _, _), do: {:error, :incomplete_stream}
+
+  defp receive_event(%{message_ref: nil, conn: conn}, deadline, reason) do
+    {conn, responses} = receive_data(conn, deadline, reason)
+    {:data, conn, responses}
+  end
+
+  defp receive_event(%{message_ref: ref, conn: conn}, deadline, reason) do
+    transport = Mint.HTTP.get_socket(conn)
+    remaining = deadline - System.monotonic_time(:millisecond)
+    if remaining <= 0, do: throw({:provider_socket, reason})
+
+    receive do
+      {__MODULE__, ^ref, message} ->
+        {:message, message}
+
+      {tag, ^transport, _} = message when tag in [:tcp, :ssl, :tcp_error, :ssl_error] ->
+        receive_active(conn, message)
+
+      {tag, ^transport} = message when tag in [:tcp_closed, :ssl_closed] ->
+        receive_active(conn, message)
+    after
+      remaining -> throw({:provider_socket, reason})
+    end
+  end
+
+  defp receive_active(conn, message) do
+    case WS.stream(conn, message) do
+      {:ok, conn, responses} -> {:data, conn, responses}
+      _ -> throw({:provider_socket, :incomplete_stream})
+    end
+  end
 
   defp frames(socket, [], state, _), do: {:cont, socket, state}
 
@@ -193,32 +273,33 @@ defmodule AudioFlow.Adapters.Providers.Socket do
 
   defp frames(socket, [{kind, data} | rest], state, handler) when kind in [:text, :binary] do
     case socket.decode.({kind, data}) do
-      {:ok, event} ->
-        started = System.monotonic_time(:millisecond)
-        result = handler.(event, state)
-        socket = pause(socket, System.monotonic_time(:millisecond) - started)
-
-        case result do
-          {:cont, state, outgoing} ->
-            frames(send_frames(socket, outgoing), rest, state, handler)
-
-          {:wait, state, outgoing, ms, reason} ->
-            socket = %{socket | grace: {System.monotonic_time(:millisecond) + ms, reason}}
-            frames(send_frames(socket, outgoing), rest, state, handler)
-
-          :done ->
-            :ok
-
-          {:error, _} = error ->
-            error
-        end
-
-      :error ->
-        {:error, :invalid_event}
+      {:ok, event} -> handle_event(socket, rest, handler, event, state)
+      :error -> {:error, :invalid_event}
     end
   end
 
   defp frames(_, _, _, _), do: {:error, :invalid_frame}
+
+  defp handle_event(socket, rest, handler, event, state) do
+    started = System.monotonic_time(:millisecond)
+    result = handler.(event, state)
+    socket = pause(socket, System.monotonic_time(:millisecond) - started)
+
+    case result do
+      {:cont, state, outgoing} ->
+        frames(send_frames(socket, outgoing), rest, state, handler)
+
+      {:wait, state, outgoing, ms, reason} ->
+        grace = if ms, do: {System.monotonic_time(:millisecond) + ms, reason}
+        frames(send_frames(%{socket | grace: grace}, outgoing), rest, state, handler)
+
+      :done ->
+        :ok
+
+      {:error, _} = error ->
+        error
+    end
+  end
 
   # Time that the handler used is not provider time.
   defp pause(socket, elapsed) do

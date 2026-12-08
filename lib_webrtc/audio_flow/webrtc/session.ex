@@ -60,17 +60,8 @@ defmodule AudioFlow.WebRTC.Session do
           ]
       )
 
-    {:ok, peer} =
-      WebRTC.start_link(
-        Keyword.put(
-          Keyword.take(
-            opts,
-            [:ice_servers, :negotiation_timeout_ms]
-          ),
-          :owner,
-          self()
-        )
-      )
+    peer_options = Keyword.take(opts, [:ice_servers, :negotiation_timeout_ms])
+    {:ok, peer} = WebRTC.start_link([owner: self(), video?: false] ++ peer_options)
 
     {:ok, transport} =
       Transport.start_link(

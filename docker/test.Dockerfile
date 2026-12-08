@@ -1,7 +1,7 @@
 # Linux image for the hk pre-push checks that need Linux native libraries or
 # services: the combined ML, media, WebRTC, SFU and MoQ build profile (with
 # PostgreSQL), the sfu/ and releases/ projects, and the LiveKit SDK
-# compatibility tests. The Elixir and OTP versions match mise.toml.
+# compatibility and hot-upgrade tests. The Elixir and OTP versions match mise.toml.
 # scripts/docker-test.sh builds it and keeps deps, _build and tool caches in
 # named volumes, so the host checkout and its macOS builds are never touched.
 FROM node:24.22.2-bookworm-slim AS node
@@ -45,6 +45,11 @@ RUN cargo install moq-relay --version 0.14.14 --locked \
   && rm -rf /root/.cargo/registry /root/.cargo/git
 
 RUN mix local.hex --force && mix local.rebar --force
+
+# The hot-upgrade test copies the release sources and checks the live call.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends python3 rsync \
+  && rm -rf /var/lib/apt/lists/*
 
 ENV MIX_ENV=test \
   AUDIOFLOW_ML=1 \

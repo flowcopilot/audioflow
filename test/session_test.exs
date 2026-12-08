@@ -140,7 +140,8 @@ defmodule AudioFlow.SessionTest do
         assert_receive {AudioFlow, ^session, ^turn, {:error, {:exception, "boom"}, _}}
       end)
 
-    assert log =~ "** (RuntimeError) boom"
+    assert log =~ "AudioFlow turn raised RuntimeError"
+    refute log =~ "boom"
     assert log =~ "session_test.exs"
   end
 
@@ -239,6 +240,24 @@ defmodule AudioFlow.SessionTest do
     session = start()
     {:ok, turn} = AudioFlow.submit(session, audio())
     assert_receive {AudioFlow, ^session, ^turn, {:done, _}}
+  end
+
+  test "session startup rejects invalid adapter, conversation, and output options" do
+    for opts <- [[stt: {Demo, [:not_a_keyword]}], [conversation: :not_a_conversation]] do
+      assert_raise ArgumentError, fn ->
+        AudioFlow.start_session(Keyword.merge(Demo.options(), opts))
+      end
+    end
+
+    assert {:error, {%ArgumentError{}, _}} =
+             AudioFlow.start_session(Keyword.put(Demo.options(), :output, {Demo, self()}))
+  end
+
+  test "invalid UTF-8 output fails the turn without delivering text" do
+    session = start(stt: function(fn _, emit -> emit.(<<255>>) end))
+    {:ok, turn} = AudioFlow.submit(session, audio())
+    assert_receive {AudioFlow, ^session, ^turn, {:error, :invalid_output, _}}
+    refute_received {AudioFlow, ^session, ^turn, {:transcript, _}}
   end
 
   test "input and output limits reject excess data" do

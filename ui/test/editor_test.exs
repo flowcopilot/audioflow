@@ -29,13 +29,17 @@ defmodule AudioFlowUIWeb.EditorTest do
         }
       ]
     end
+
+    @impl true
+    def adapter("test.tool", _),
+      do: {AudioFlow.Adapters.Function, run: fn input, emit -> emit.(input) end}
   end
 
   setup do
     clear()
     on_exit(&clear/0)
     {:ok, _} = AudioFlowUI.Graphs.put(voice())
-    %{conn: build_conn()}
+    %{conn: local_conn()}
   end
 
   test "hook events move, connect, disconnect, and delete", %{conn: conn} do
@@ -93,6 +97,17 @@ defmodule AudioFlowUIWeb.EditorTest do
     assert %{"position" => %{"x" => 1400, "y" => 300}} = stored_node("stt_3")
   end
 
+  test "invalid canvas events do not change the graph or interrupt later edits", %{conn: conn} do
+    {:ok, view, _} = live(conn, "/graphs/voice")
+    original = graph()
+    render_hook(view, "viewport", %{"x" => "origin", "y" => 0, "width" => 960, "height" => 640})
+    render_hook(view, "move_node", %{"id" => "stt", "x" => "left", "y" => 40})
+    assert graph() == original
+
+    view |> element("#palette button", "Demo STT") |> render_click()
+    assert has_element?(view, "#canvas-node-stt_2")
+  end
+
   test "the options form casts values to the option schema", %{conn: conn} do
     nodes = Application.get_env(:audio_flow_ui, :nodes)
     on_exit(fn -> restore(:nodes, nodes) end)
@@ -104,7 +119,12 @@ defmodule AudioFlowUIWeb.EditorTest do
     ])
 
     tool = %{"id" => "tool", "type" => "test.tool", "options" => %{"label" => "old"}}
-    {:ok, _} = AudioFlowUI.Graphs.put(Map.update!(voice(), "nodes", &(&1 ++ [tool])))
+
+    {:ok, _} =
+      AudioFlowUI.Graphs.edit("voice", fn graph ->
+        {:ok, Map.update!(graph, "nodes", &(&1 ++ [tool]))}
+      end)
+
     {:ok, view, _} = live(conn, "/graphs/voice")
     render_hook(view, "select", %{"node" => "tool"})
 

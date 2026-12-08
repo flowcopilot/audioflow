@@ -18,7 +18,8 @@ defmodule AudioFlow.Video do
 
   `start_link/1` and `next_frame/2` provide explicit reader control. Supply
   either `:location` for an MP4 file or `:source` for a Membrane raw-video source.
-  Readers allow one pending read. Codec working memory and MP4 indexes are
+  Readers allow one pending read. A timeout returns `{:error, :timeout}` and
+  the next read can still receive the frame. Codec working memory and MP4 indexes are
   separate from the bounded RGB queues. Input is decoded as fast as demand
   permits; playback is not paced against a wall clock.
   """
@@ -68,8 +69,9 @@ defmodule AudioFlow.Video do
     Membrane.Pipeline.start_link(AudioFlow.VideoReader, Keyword.put(options, :owner, self()))
   end
 
-  def next_frame(reader, timeout \\ 30_000),
-    do: Membrane.Pipeline.call(reader, :next_frame, timeout)
+  def next_frame(reader, timeout \\ 30_000)
+      when timeout == :infinity or (is_integer(timeout) and timeout >= 0),
+      do: Membrane.Pipeline.call(reader, {:next_frame, timeout}, :infinity)
 
   def close(reader), do: Membrane.Pipeline.terminate(reader, force?: true)
 

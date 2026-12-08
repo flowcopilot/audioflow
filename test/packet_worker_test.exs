@@ -12,10 +12,11 @@ defmodule AudioFlow.PacketWorkerTest do
   setup %{tmp_dir: dir} do
     log = Path.join(dir, "worker.log")
 
-    {:ok, worker} =
-      PacketWorker.start_link(executable: System.find_executable("escript"), args: [@script, log])
+    worker =
+      start_supervised!(
+        {PacketWorker, executable: System.find_executable("escript"), args: [@script, log]}
+      )
 
-    on_exit(fn -> if Process.alive?(worker), do: GenServer.stop(worker) end)
     # The program starts with the first request. Start it now, so that the short
     # deadlines of the tests do not include its start-up time on a loaded machine.
     assert {:ok, "echo warm"} = PacketWorker.request(worker, "echo warm", 10_000)
@@ -25,34 +26,21 @@ defmodule AudioFlow.PacketWorkerTest do
   defp lines(log), do: log |> File.read!() |> String.split("\n", trim: true)
   defp starts(log), do: Enum.count(lines(log), &(&1 == "start"))
 
-  test "a slow request times out, its late reply is dropped and the worker keeps its program",
+  test "a timed-out native process is stopped and the next request uses a new process",
        %{worker: worker, log: log} do
-    assert {:error, :timeout} = PacketWorker.request(worker, "slow:300", 100)
-    assert {:ok, "echo after"} = PacketWorker.request(worker, "echo after", 1500)
-    assert Process.alive?(worker)
-    assert starts(log) == 1
-  end
+    assert {:ok, pid} = PacketWorker.request(worker, "pid", 1_000)
+    assert {:error, :timeout} = PacketWorker.request(worker, "hang", 100)
+    assert {:ok, "echo recovered"} = PacketWorker.request(worker, "echo recovered", 5_000)
+    assert {:ok, new_pid} = PacketWorker.request(worker, "pid", 1_000)
+    assert pid != new_pid
 
-  test "a late reply that arrives while the worker is idle settles the timed-out request",
-       %{worker: worker, log: log} do
-    assert {:error, :timeout} = PacketWorker.request(worker, "slow:150", 50)
-    # The late "slow" reply reaches the idle worker before the next request.
-    Process.sleep(600)
-    assert {:ok, "echo next"} = PacketWorker.request(worker, "echo next", 1000)
-    assert {:ok, "echo last"} = PacketWorker.request(worker, "echo last", 1000)
-    assert starts(log) == 1
-  end
+    assert {_, 1} =
+             System.cmd("sh", ["-c", ~s(kill -0 "$1"), "sh", pid],
+               stderr_to_stdout: true,
+               env: %{}
+             )
 
-  test "a hung program is replaced inside the same worker process", %{worker: worker, log: log} do
-    # The deadlines leave time for the worker to send each request on a loaded machine.
-    # A request that expires before it is sent never reaches the program.
-    assert {:error, :timeout} = PacketWorker.request(worker, "hang", 500)
-    assert {:error, :timeout} = PacketWorker.request(worker, "echo blocked", 500)
-    assert {:ok, "echo recovered"} = PacketWorker.request(worker, "echo recovered", 5000)
-    assert Process.alive?(worker)
-    # One replacement is the normal case. A very slow start-up can make the program of
-    # the blocked request time out too, and that costs one more replacement.
-    assert starts(log) in 2..3
+    assert starts(log) == 2
   end
 
   test "a crashed program is restarted", %{worker: worker, log: log} do
@@ -115,5 +103,25 @@ defmodule AudioFlow.PacketWorkerTest do
 
     assert_raise RuntimeError, fn -> SmartTurn.predict(slow, worker) end
     assert SmartTurn.predict(fast, worker) == 0.75
+  end
+
+  test "Smart Turn uses the configured speech endpoint deadline", %{worker: worker} do
+    speaking = :binary.copy(<<32_000::little-signed-16>>, 512)
+    silence = :binary.copy(<<0, 0>>, 512)
+    audio = %Audio{data: speaking <> silence, sample_rate: 16_000}
+
+    input =
+      AudioFlow.VoiceInput.new({AudioFlow.Test.FrameDetector, []},
+        min_speech_ms: 32,
+        min_silence_ms: 32,
+        turn_timeout_ms: 5_000,
+        turn_detector: {SmartTurn, worker: worker}
+      )
+
+    assert {[:speech_started, {:utterance, result, reason}], _} =
+             AudioFlow.VoiceInput.push(input, audio)
+
+    assert reason == :semantic
+    assert result == audio
   end
 end

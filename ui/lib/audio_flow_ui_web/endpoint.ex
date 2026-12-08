@@ -8,10 +8,11 @@ defmodule AudioFlowUIWeb.Endpoint do
     same_site: "Lax"
   ]
 
-  socket "/live", Phoenix.LiveView.Socket,
-    websocket: [connect_info: [session: @session]],
+  socket "/live", AudioFlowUIWeb.DashboardSocket,
+    websocket: [connect_info: [:uri, session: @session], max_frame_size: 1_000_000],
     log: false
 
+  plug AudioFlowUIWeb.Access, :loopback
   plug Plug.Static, at: "/", from: :audio_flow_ui, gzip: false, only: ~w(assets)
 
   if code_reloading? do

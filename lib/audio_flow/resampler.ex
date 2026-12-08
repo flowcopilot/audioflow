@@ -16,10 +16,18 @@ defmodule AudioFlow.Resampler do
 
   @format Membrane.RawAudio.SampleFormat.serialize(:s16le)
 
-  def convert(%Audio{sample_rate: rate} = audio, rate), do: audio
-
   def convert(%Audio{} = audio, rate) when is_integer(rate) and rate > 0 do
     unless Audio.valid?(audio), do: raise(ArgumentError, "expected mono s16le PCM")
+    validate_rates!(audio.sample_rate, rate)
+
+    cond do
+      audio.sample_rate == rate -> audio
+      audio.data == <<>> -> %Audio{audio | sample_rate: rate}
+      true -> convert_audio(audio, rate)
+    end
+  end
+
+  defp convert_audio(audio, rate) do
     state = new(audio.sample_rate, rate)
     data = push(state, audio.data) <> flush(state)
     # The flush can round the length up by one sample.
@@ -29,8 +37,14 @@ defmodule AudioFlow.Resampler do
 
   @doc "Starts a stream conversion between two sample rates."
   def new(from, to) when is_integer(from) and from > 0 and is_integer(to) and to > 0 do
+    validate_rates!(from, to)
     {:ok, state} = Native.create(@format, from, 1, @format, to, 1)
     state
+  end
+
+  defp validate_rates!(from, to) do
+    unless from in Audio.sample_rates() and to in Audio.sample_rates(),
+      do: raise(ArgumentError, "expected sample rates between 8000 and 192000 Hz")
   end
 
   @doc "Converts the next chunk. The output can be shorter than the input duration."

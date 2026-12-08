@@ -53,6 +53,7 @@ defmodule AudioFlow.Transport.Connection do
   @limits_schema [
     sample_rate: [type: :pos_integer, default: 16_000],
     max_chunk_bytes: [type: :pos_integer, default: 64_000],
+    max_text_bytes: [type: :pos_integer, default: 64_000],
     max_buffer_bytes: [type: :pos_integer, default: 960_000]
   ]
 
@@ -78,11 +79,13 @@ defmodule AudioFlow.Transport.Connection do
       input: input,
       rate: rate,
       max_chunk_bytes: limits[:max_chunk_bytes],
+      max_text_bytes: limits[:max_text_bytes],
       max_buffer_bytes: limits[:max_buffer_bytes],
       buffer: [],
       buffer_bytes: 0,
       turn: nil,
       next_turn: 1,
+      output_turn: nil,
       output_check: Keyword.get(options, :output_check, fn _ -> :ok end),
       ack: Keyword.get(options, :ack, :immediate),
       output_rate: nil
@@ -154,8 +157,12 @@ defmodule AudioFlow.Transport.Connection do
     end
   end
 
-  def handle_info({__MODULE__, :flush, {session, _ref}}, %{session: session} = state),
-    do: reply([event(%{type: :flush})], state)
+  def handle_info(
+        {__MODULE__, :flush, {session, ref}},
+        %{session: session, output_turn: ref} = state
+      )
+      when is_reference(ref),
+      do: reply(flush_frames(state))
 
   def handle_info({AudioFlow, session, ref, event}, %{session: session, turn: {ref, id}} = state) do
     case event do
@@ -163,7 +170,8 @@ defmodule AudioFlow.Transport.Connection do
         reply([event(%{type: :done, turn: id, metrics: metrics})], %{state | turn: nil})
 
       {:cancelled, _metrics} ->
-        reply([event(%{type: :cancelled, turn: id})], %{state | turn: nil})
+        {flush, state} = flush_frames(state)
+        reply([event(%{type: :cancelled, turn: id}) | flush], %{state | turn: nil})
 
       {:error, reason, _metrics} ->
         reply([error(id, reason)], %{state | turn: nil})
@@ -228,6 +236,8 @@ defmodule AudioFlow.Transport.Connection do
     end
   end
 
+  defp run_command(:text_too_large, state), do: {[error(nil, :message_too_large)], state}
+
   defp run_command(_command, state), do: {[error(nil, :invalid_message)], state}
 
   defp voice_events(events, state), do: reply(voice_frames(events, state))
@@ -261,7 +271,9 @@ defmodule AudioFlow.Transport.Connection do
     case session_call(fn -> AudioFlow.submit(state.session, input) end) do
       {:ok, ref} ->
         id = state.next_turn
-        {[event(%{type: :turn_started, turn: id})], %{state | turn: {ref, id}, next_turn: id + 1}}
+
+        {[event(%{type: :turn_started, turn: id})],
+         %{state | turn: {ref, id}, next_turn: id + 1, output_turn: ref}}
 
       {:error, reason} ->
         {[error(nil, reason)], state}
@@ -276,8 +288,12 @@ defmodule AudioFlow.Transport.Connection do
         {{:error, reason}, turn} -> [error(turn && elem(turn, 1), reason)]
       end
 
-    {frames, %{state | turn: nil}}
+    {flush, state} = flush_frames(state)
+    {frames ++ flush, %{state | turn: nil}}
   end
+
+  defp flush_frames(%{output_turn: nil} = state), do: {[], state}
+  defp flush_frames(state), do: {[event(%{type: :flush})], %{state | output_turn: nil}}
 
   # The turn can finish before the cancel reaches the session. Its final event
   # is then already in the mailbox, and that outcome is the one to report.

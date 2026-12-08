@@ -6,7 +6,9 @@ defmodule AudioFlow.Adapters.ReqLLM do
   generation options directly (`:base_url`, `:api_key`, `:temperature`,
   `:max_tokens`, `:provider_options`, `:tools`, etc.). Input accepts a
   `ReqLLM.Context`, a prompt, or ReqLLM messages. No system prompt is added
-  unless supplied through ReqLLM's `:system_prompt` option.
+  unless supplied through ReqLLM's `:system_prompt` option. An `:api_key`
+  function is called before each request. When it returns nil, the provider
+  uses its default credential lookup.
 
   AudioFlow execution limits and Jido tools live under `:audio_flow`:
   `:tools`, `:tool_context`, `:tool_filler`, `:max_tool_rounds`,
@@ -28,6 +30,7 @@ defmodule AudioFlow.Adapters.ReqLLM do
   """
   @behaviour AudioFlow.Adapter
   alias AudioFlow.Adapters.Options, as: AdapterOptions
+  alias AudioFlow.Adapters.Providers.ReqLLMOptions
   alias AudioFlow.TextChunks
   alias AudioFlow.Tool
   alias ReqLLM.Context
@@ -100,13 +103,17 @@ defmodule AudioFlow.Adapters.ReqLLM do
     {execution, opts} = Keyword.pop(options, :audio_flow, [])
     {model_spec, opts} = Keyword.pop!(opts, :model)
     opts = ReqLLM.ModelInput.merge_tuple_defaults(model_spec, :chat, opts)
-    model = ReqLLM.model!(model_spec)
-    {:ok, provider} = ReqLLM.ProviderDispatch.get(model, :chat, stream: true)
 
-    {:ok, opts} =
-      Options.normalize_namespaced_provider_options(provider, :chat, model, opts)
+    with {:ok, model} <- ReqLLMOptions.model(model_spec),
+         {:ok, provider} <- ReqLLM.ProviderDispatch.get(model, :chat, stream: true),
+         {:ok, opts} <-
+           Options.normalize_namespaced_provider_options(provider, :chat, model, opts),
+         {:ok, context} <- Context.normalize(input, opts) do
+      run_chat(model, provider, opts, context, execution, emit)
+    end
+  end
 
-    {:ok, context} = Context.normalize(input, opts)
+  defp run_chat(model, provider, opts, context, execution, emit) do
     tools = tools(execution)
     native_tools = Keyword.get(opts, :tools, [])
 
@@ -220,9 +227,14 @@ defmodule AudioFlow.Adapters.ReqLLM do
   end
 
   defp request(config, messages, text_bytes) do
-    {:ok, request} =
-      config.provider.attach_stream(config.model, messages, config.options, AudioFlow.HTTPClient)
+    with {:ok, opts} <- ReqLLMOptions.resolve_key(config.options),
+         {:ok, request} <-
+           config.provider.attach_stream(config.model, messages, opts, AudioFlow.HTTPClient) do
+      stream(request, config, text_bytes)
+    end
+  end
 
+  defp stream(request, config, text_bytes) do
     if IO.iodata_length(request.body) > config.request_limit do
       {:error, :request_too_large}
     else
@@ -377,6 +389,8 @@ defmodule AudioFlow.Adapters.ReqLLM do
     with {:ok, decoded} when is_map(decoded) <- JSON.decode(data),
          :ok <- validate_event(decoded, state),
          {:ok, state} <- track_calls(decoded, state) do
+      decoded = omit_empty_call_ids(decoded)
+
       %{raw_event | data: decoded}
       |> provider_chunks(state)
       |> push_chunks(decoded)
@@ -490,6 +504,21 @@ defmodule AudioFlow.Adapters.ReqLLM do
 
   defp track_calls(_, state), do: {:ok, state}
 
+  defp omit_empty_call_ids(
+         %{"choices" => [%{"delta" => %{"tool_calls" => calls} = delta} = choice]} = event
+       )
+       when is_list(calls) do
+    calls =
+      Enum.map(calls, fn
+        %{"id" => ""} = call -> Map.delete(call, "id")
+        call -> call
+      end)
+
+    %{event | "choices" => [%{choice | "delta" => %{delta | "tool_calls" => calls}}]}
+  end
+
+  defp omit_empty_call_ids(event), do: event
+
   defp track_call(call, {:ok, state}) do
     calls = MapSet.put(state.calls, call["index"])
 
@@ -501,7 +530,7 @@ defmodule AudioFlow.Adapters.ReqLLM do
         {:halt, {:error, :tool_call_limit}}
 
       true ->
-        id = call["id"] || state.call_ids[call["index"]]
+        id = if call["id"] in [nil, ""], do: state.call_ids[call["index"]], else: call["id"]
         name = get_in(call, ["function", "name"]) || ""
 
         {:cont,

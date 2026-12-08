@@ -6,8 +6,8 @@ if System.get_env("AUDIOFLOW_ML") == "1" do
     alias AudioFlow.Servings
     alias AudioFlow.Text
 
-    setup do
-      start_supervised!(Servings)
+    setup tags do
+      start_supervised!({Servings, max_servings: tags[:max_servings] || 16})
       :ok
     end
 
@@ -47,6 +47,44 @@ if System.get_env("AUDIOFLOW_ML") == "1" do
       assert {:error, :offline} = Servings.fetch(:flaky, fn -> {:error, :offline} end)
       assert {:error, {:load_exit, _}} = Servings.fetch(:flaky, fn -> raise "no weights" end)
       assert {:ok, _} = Servings.fetch(:flaky, &doubler/0)
+    end
+
+    @tag max_servings: 1
+    test "reclaims the bounded serving slot after a crash and explicit release" do
+      assert {:ok, name} = Servings.fetch(:first, &doubler/0)
+      assert {:error, :serving_limit} = Servings.fetch(:second, &doubler/0)
+      pid = Process.whereis(name)
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+
+      # Wait for the Nx supervisor to finish stopping before asking for a reload.
+      supervisor = Module.safe_concat(name, "Supervisor")
+      ref = Process.monitor(supervisor)
+      assert_receive {:DOWN, ^ref, :process, {^supervisor, _}, _}
+      assert {:ok, name} = Servings.fetch(:first, &doubler/0)
+      assert double(name, 7) == [14.0]
+      assert :ok = Servings.release(:first)
+      assert {:ok, replacement} = Servings.fetch(:second, &doubler/0)
+      assert double(replacement, 3) == [6.0]
+    end
+
+    @tag :capture_log
+    test "a loader restart stops its existing servings" do
+      assert {:ok, original} = Servings.fetch(:first, &doubler/0)
+      pid = Process.whereis(original)
+      ref = Process.monitor(pid)
+      Process.exit(Process.whereis(Servings.Loader), :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _}
+
+      assert Enum.any?(Supervisor.which_children(Servings), fn
+               {Servings.Loader, pid, :worker, _} -> is_pid(pid)
+               _ -> false
+             end)
+
+      assert Servings.loaded() == []
+      assert {:ok, name} = Servings.fetch(:first, &doubler/0)
+      assert double(name, 5) == [10.0]
     end
 
     test "every model node type has a valid spec and adapter" do

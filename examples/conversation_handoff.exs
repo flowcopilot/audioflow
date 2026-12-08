@@ -7,6 +7,14 @@ alias AudioFlow.Graph.Conversation
 endpoint = System.fetch_env!("CHAT_ENDPOINT")
 model = System.fetch_env!("CHAT_MODEL")
 
+Application.put_env(:audio_flow, :llm_profiles, %{
+  "chat" => [
+    base_url: String.replace_suffix(endpoint, "/chat/completions", ""),
+    model: "openai:" <> model,
+    api_key_env: "CHAT_API_KEY"
+  ]
+})
+
 Application.put_env(:audio_flow, :chat_tool_profiles, %{
   "triage" => [AudioFlow.Graph.Handoff],
   "billing" => []
@@ -20,10 +28,8 @@ graph = fn system, profile ->
         id: "agent",
         type: "llm.req_llm",
         options: %{
-          base_url: String.replace_suffix(endpoint, "/chat/completions", ""),
-          model: "openai:" <> model,
+          profile: "chat",
           system_prompt: system,
-          api_key_env: "CHAT_API_KEY",
           tools_profile: profile
         }
       }

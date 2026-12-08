@@ -220,7 +220,19 @@ defmodule AudioFlow.Session.Pipeline do
   # The event keeps only the message (transports sanitize wire text); the log
   # keeps the stacktrace.
   defp exception_result(error, stacktrace) do
-    Logger.error("AudioFlow turn failed: " <> Exception.format(:error, error, stacktrace))
+    Logger.error(fn ->
+      frames =
+        Enum.map(stacktrace, fn
+          {module, function, args, location} when is_list(args) ->
+            {module, function, length(args), location}
+
+          frame ->
+            frame
+        end)
+
+      "AudioFlow turn raised #{inspect(error.__struct__)}\n#{Exception.format_stacktrace(frames)}"
+    end)
+
     {:error, {:exception, Exception.message(error)}}
   end
 

@@ -155,14 +155,15 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
           {:connection_closed, [], [], :close}
         ] do
       test "reports #{reason}, then closed, and closes the connection" do
+        # Trap the exit from start_link, even if the timeout happens before start/2 returns.
+        Process.flag(:trap_exit, true)
         {duplex, server} = start(unquote(server_options), unquote(options))
-        ref = Process.monitor(duplex)
         if unquote(action), do: send(server, unquote(action))
 
         assert_receive {Duplex, ^duplex, {:error, unquote(reason)}}
         assert_receive {Duplex, ^duplex, :closed}
         assert_receive :moshi_server_closed
-        assert_receive {:DOWN, ^ref, :process, ^duplex, :normal}
+        assert_receive {:EXIT, ^duplex, :normal}
       end
     end
 

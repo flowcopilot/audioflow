@@ -175,6 +175,10 @@ defmodule AudioFlow.Session do
     if speech != nil, do: validate_speech!(speech, graph, options)
     adapters = init_adapters(graph, speech, options)
     limits = init_limits(options)
+    conversation = Keyword.get(options, :conversation)
+    output = Keyword.get(options, :output)
+    validate_conversation!(conversation, graph, options)
+    validate_output!(output)
 
     telemetry = %{session: self(), owner: owner, graph?: graph != nil}
 
@@ -187,12 +191,12 @@ defmodule AudioFlow.Session do
        owner_ref: Process.monitor(owner),
        adapters: adapters,
        graph: graph,
-       conversation: Keyword.get(options, :conversation),
+       conversation: conversation,
        limits: limits,
        history: History.new(Keyword.get(options, :history, false)),
        on_commit: Keyword.get(options, :on_commit),
        notify_audio: Keyword.get(options, :notify_audio, true),
-       output: Keyword.get(options, :output),
+       output: output,
        output_turn: nil,
        playback_history: nil,
        candidate: nil,
@@ -203,8 +207,7 @@ defmodule AudioFlow.Session do
   end
 
   defp validate_speech!(speech, graph, options) do
-    unless match?({module, opts} when is_atom(module) and is_list(opts), speech),
-      do: raise(ArgumentError, "speech_to_speech must be an adapter tuple")
+    validate_adapter!(:speech_to_speech, speech)
 
     if graph != nil or
          Enum.any?([:stt, :llm, :tts, :vision, :conversation], &Keyword.has_key?(options, &1)),
@@ -230,11 +233,44 @@ defmodule AudioFlow.Session do
          Keyword.get(options, :history, false) not in [false, nil],
        do: raise(ArgumentError, "a transcription session does not support history")
 
+    Enum.each(adapters, fn {stage, adapter} -> validate_adapter!(stage, adapter) end)
     adapters
   end
 
   defp init_adapters(_graph, _speech, _options),
     do: raise(ArgumentError, "graph must be an AudioFlow.Graph.Plan")
+
+  defp validate_adapter!(stage, {module, opts}) when is_atom(module) and is_list(opts) do
+    unless Keyword.keyword?(opts) and Code.ensure_loaded?(module) and
+             function_exported?(module, :run, 3),
+           do: raise(ArgumentError, "#{stage} must be an adapter tuple")
+  end
+
+  defp validate_adapter!(stage, _), do: raise(ArgumentError, "#{stage} must be an adapter tuple")
+
+  defp validate_conversation!(nil, _graph, _options), do: :ok
+
+  defp validate_conversation!(%Conversation{} = flow, %Plan{} = graph, options) do
+    unless is_map(flow.states) and Map.get(flow.states, flow.current) == graph and
+             is_map(flow.transitions) and
+             Keyword.get(options, :history, false) not in [nil, false],
+           do: raise(ArgumentError, "conversation requires its active graph and history")
+  end
+
+  defp validate_conversation!(_, _, _),
+    do: raise(ArgumentError, "conversation must be an AudioFlow.Graph.Conversation")
+
+  defp validate_output!(nil), do: :ok
+
+  defp validate_output!({module, _}) when is_atom(module) do
+    unless Code.ensure_loaded?(module) and
+             Enum.all?([start_turn: 2, push: 3, finish: 2, flush: 2], fn {fun, arity} ->
+               function_exported?(module, fun, arity)
+             end),
+           do: raise(ArgumentError, "output must be an AudioFlow.Output tuple")
+  end
+
+  defp validate_output!(_), do: raise(ArgumentError, "output must be an AudioFlow.Output tuple")
 
   defp init_limits(options) do
     options
@@ -360,8 +396,20 @@ defmodule AudioFlow.Session do
   def handle_call({:conversation_event, turn, event}, from, %{active: %{turn: turn}} = state),
     do: handle_call({:conversation_event, event}, from, state)
 
+  def handle_call(
+        {:conversation_event, {:idle, turns}, event},
+        from,
+        %{active: nil, turns: turns} = state
+      ),
+      do: handle_call({:conversation_event, event}, from, state)
+
   def handle_call({:conversation_event, _, _}, _from, state),
     do: {:reply, {:error, :stale_turn}, state}
+
+  def handle_call(:conversation_scope, _from, state) do
+    scope = if state.active, do: state.active.turn, else: {:idle, state.turns}
+    {:reply, scope, state}
+  end
 
   def handle_call({:context, turn, input}, _from, %{active: %{turn: turn} = active} = state) do
     if state.history == nil do
@@ -683,7 +731,7 @@ defmodule AudioFlow.Session do
 
   defp accept_output(state, active, kind, value, node) do
     active =
-      if kind == :audio,
+      if kind == :audio and playout_output?(node, state.graph),
         do: %{active | playout: AudioFlow.Playout.audio(active.playout, value)},
         else: active
 
@@ -702,6 +750,9 @@ defmodule AudioFlow.Session do
         }
     }
   end
+
+  defp playout_output?(nil, _graph), do: true
+  defp playout_output?(node, graph), do: graph.steps[node].targets == []
 
   defp first_kind(:segment), do: :transcript
   defp first_kind(kind), do: kind
@@ -820,10 +871,11 @@ defmodule AudioFlow.Session do
 
   defp valid_output?(kind, text)
        when kind in [:text, :transcript, :partial_transcript, :description],
-       do: is_binary(text)
+       do: is_binary(text) and String.valid?(text)
 
   defp valid_output?(:image, image), do: Image.valid?(image)
   defp valid_output?(:vector, vector), do: is_list(vector) and Enum.all?(vector, &is_number/1)
+  defp valid_output?(_, _), do: false
 
   defp input_spec(%Audio{} = audio, limits),
     do: {Audio.valid?(audio), :stt, :transcript, limits.max_input_bytes}

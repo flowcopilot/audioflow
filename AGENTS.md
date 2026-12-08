@@ -55,16 +55,16 @@ directory. The root project does not compile them.
 - `commit-msg`: Conventional Commit check.
 - `pre-commit`: linters and formatters (rumdl, ruff, oxlint, `mix format`,
   `mix credo diff` against `HEAD`, gitleaks, whitespace, shellcheck).
-- `pre-push`: the pre-commit set, plus typecheck, dialyzer, deps audit and tests
-  for the core build, the telephony loopback, the all-profiles build in Docker
-  (`scripts/docker-test.sh`), and in the same container the `sfu/` and
-  `releases/` tests and the LiveKit SDK compatibility tests. It also runs the
-  `ui/` and `examples/chat` tests and asset builds, and the `examples/rtvi-client`
-  and `examples/avatar` TypeScript tests, typecheck and build. Steps run only
-  when their files changed.
+- `pre-push`: the pre-commit set, plus full-tree Credo and secret checks,
+  typecheck, Dialyzer, dependency audits, core tests, and the telephony
+  loopback. Docker runs the combined build, the media, ML, and WebRTC
+  profiles separately, and the SFU, release, LiveKit, and hot-upgrade tests.
+  The hook also checks the website build, the dashboard and chat tests
+  and asset builds, and the RTVI and avatar clients. Steps run only when
+  their files changed.
 - `hk check` runs the slow set on demand.
-- CI runs only the SFU hot upgrade (`sfu-upgrade.yml`, on `sfu/` and
-  `releases/` changes) and the website deploy. Put new checks in hk, not CI.
+- GitHub Actions only builds and deploys the website. Run tests and other
+  checks locally in `hk`.
 
 ## All-profiles build in Docker
 
@@ -76,7 +76,8 @@ so the MoQ relay, call store and LiveKit compatibility tests run there.
 `deps`, `_build` and `tmp` live in named volumes per checkout, so host builds stay
 untouched. Pass a command to run something else in it, e.g.
 `scripts/docker-test.sh mix test test/webrtc_test.exs`. It needs a running Docker
-daemon.
+daemon. Use `hk check --all --step optional-profiles-docker` to test the
+media, ML, and WebRTC profiles one at a time.
 
 ## macOS notes
 

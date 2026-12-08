@@ -70,14 +70,26 @@ defmodule AudioFlow.NetworkProtocolTest do
       Client.send_json(socket, start_message(@provider))
       assert {:error, :timeout} = Client.recv(socket, 30)
 
-      media = %{
-        event: "media",
-        media: %{track: "inbound", chunk: "1", payload: Base.encode64(:binary.copy(<<255>>, 800))}
-      }
+      packets =
+        if @provider == :twilio,
+          do: [{"inbound", 255, 400}, {"outbound", 0, 384}, {"inbound", 255, 400}],
+          else: [{"inbound", 255, 800}]
 
-      Client.send_json(socket, Map.put(media, stream_key(@provider), "stream-1"))
+      for {{track, sample, count}, chunk} <- Enum.with_index(packets, 1) do
+        media = %{
+          event: "media",
+          media: %{
+            track: track,
+            chunk: Integer.to_string(chunk),
+            payload: Base.encode64(:binary.copy(<<sample>>, count))
+          }
+        }
+
+        Client.send_json(socket, Map.put(media, stream_key(@provider), "stream-1"))
+      end
+
       assert_receive {:input, %AudioFlow.Audio{sample_rate: 16_000, data: data}}
-      assert byte_size(data) == 3072
+      assert data == :binary.copy(<<0>>, 3072)
 
       # The demo reply is 100 ms: five 20 ms packets.
       for _ <- 1..5 do
@@ -104,6 +116,56 @@ defmodule AudioFlow.NetworkProtocolTest do
       Client.send_json(socket, %{event: "media"})
       assert {:close, <<1008::16, _::binary>>} = Client.recv(socket)
     end
+  end
+
+  test "RTVI interrupts playback before replacing the turn and ignores the old flush" do
+    handler = AudioFlow.RTVI.WebSocket
+
+    llm =
+      {AudioFlow.Adapters.Function, [run: fn _, _ -> Process.sleep(:infinity) end]}
+
+    {:ok, state} = handler.init(session: Keyword.put(Demo.options(), :llm, llm))
+    on_exit(fn -> handler.terminate(:normal, state) end)
+
+    input = fn state, id, type, data ->
+      message = JSON.encode!(%{label: "rtvi-ai", id: id, type: type, data: data})
+      handler.handle_in({message, opcode: :text}, state)
+    end
+
+    {:push, [_], state} =
+      input.(state, "ready", "client-ready", %{version: "2.0.0", about: %{library: "test"}})
+
+    assert {:ok, state} = input.(state, "first", "send-text", %{content: "First"})
+
+    assert {:push, [{:text, data}], state} =
+             input.(state, "next", "send-text", %{content: "Next"})
+
+    assert %{"type" => "bot-interrupted"} = JSON.decode!(data)
+    assert_receive {AudioFlow.Transport.Connection, :flush, _} = old_flush
+    assert {:ok, _state} = handler.handle_info(old_flush, state)
+  end
+
+  test "telephony keeps the call open when the utterance fails in a batch of VAD events" do
+    socket =
+      connect(AudioFlow.Telephony.WebSocket,
+        provider: :twilio,
+        session: Keyword.put(Demo.options(), :max_input_bytes, 1024),
+        vad: {AudioFlow.Test.AlwaysSpeechDetector, []},
+        endpoint_options: [pre_roll_ms: 0, max_utterance_ms: 96]
+      )
+
+    Client.send_json(socket, start_message(:twilio))
+    assert {:error, :timeout} = Client.recv(socket, 30)
+
+    Client.send_json(socket, %{
+      event: "media",
+      streamSid: "stream-1",
+      media: %{track: "inbound", chunk: "1", payload: Base.encode64(:binary.copy(<<255>>, 800))}
+    })
+
+    assert {:error, :timeout} = Client.recv(socket, 100)
+    Client.send_json(socket, %{event: "stop", streamSid: "stream-1"})
+    assert {:close, <<1000::16, _::binary>>} = Client.recv(socket)
   end
 
   test "RTVI 2 control handshake, immediate send-text and documented text/audio events" do
@@ -238,7 +300,7 @@ defmodule AudioFlow.NetworkProtocolTest do
     {:ok, state} = handler.init(session: Demo.options())
     on_exit(fn -> handler.terminate(:normal, state) end)
     ref = make_ref()
-    state = %{state | pcm: %{state.pcm | turn: {ref, 1}}}
+    state = %{state | pcm: %{state.pcm | turn: {ref, 1}, output_turn: ref}}
     data = :binary.copy(<<123, 0>>, 30_001)
     tag = make_ref()
     audio = %AudioFlow.Audio{sample_rate: 16_000, data: data}

@@ -121,14 +121,11 @@ defmodule AudioFlow.Adapters.Providers.OpenAIRealtime do
        do: {:text, binary(event["response_id"]), text}
 
   defp decode("response.done", %{"response" => response}) when is_map(response) do
-    output = if is_list(response["output"]), do: response["output"], else: []
-
-    {:response_done,
-     %{
-       id: binary(response["id"]),
-       status: @statuses[response["status"]],
-       tool_call?: Enum.any?(output, &(is_map(&1) and &1["type"] == "function_call"))
-     }}
+    case Map.fetch(response, "output") do
+      {:ok, output} when is_list(output) -> response_done(response, output)
+      :error -> response_done(response, [])
+      _ -> {:invalid, "response.done"}
+    end
   end
 
   defp decode(type, _event)
@@ -144,6 +141,15 @@ defmodule AudioFlow.Adapters.Providers.OpenAIRealtime do
        do: {:invalid, type}
 
   defp decode(_type, _event), do: :ignored
+
+  defp response_done(response, output) do
+    {:response_done,
+     %{
+       id: binary(response["id"]),
+       status: @statuses[response["status"]],
+       tool_call?: Enum.any?(output, &(is_map(&1) and &1["type"] == "function_call"))
+     }}
+  end
 
   defp binary(value) when is_binary(value), do: value
   defp binary(_value), do: nil

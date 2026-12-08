@@ -167,7 +167,19 @@ defmodule AvatarExampleTest do
 
     refute_receive {:request, _, _}
     refute Socket.subscription_only?(%{url: "wss://test", token: token(%{roomAdmin: true})})
+    refute Socket.subscription_only?(%{url: "wss://test", token: token(%{recorder: true})})
+    refute Socket.subscription_only?(%{url: "wss://test", token: nil})
     refute Socket.subscription_only?(%{url: "wss://test", token: "bad"})
+  end
+
+  test "publisher failure leaves the socket able to report incomplete cleanup" do
+    {state, _} = fixture(token())
+    pid = state.publisher
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, _, :process, ^pid, :killed} = event
+
+    assert {:push, {:text, response}, %{publisher: nil}} = Socket.handle_info(event, state)
+    assert JSON.decode!(response)["message"] =~ "remote cleanup not confirmed"
   end
 
   test "loopback host and exact browser origin required" do

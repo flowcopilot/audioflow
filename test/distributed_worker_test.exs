@@ -11,7 +11,7 @@ defmodule AudioFlow.DistributedWorkerTest do
 
     {:ok, peer, node} =
       :peer.start(%{
-        name: :"audioflow_worker_#{System.unique_integer([:positive])}",
+        name: :peer.random_name(~c"audioflow_worker"),
         connection: :standard_io,
         args:
           [~c"+S", ~c"2", ~c"-setcookie", Atom.to_charlist(Node.get_cookie()), ~c"-pa"] ++

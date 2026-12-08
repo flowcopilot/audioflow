@@ -38,9 +38,10 @@ if System.get_env("AUDIOFLOW_ML") == "1" do
       assert spanish[:language] == "es"
       assert auto[:revision] == spanish[:revision]
 
-      assert_raise ArgumentError, ~r/English-only/, fn ->
-        Models.adapter("whisper.stt", %{model: "openai/whisper-tiny.en", language: "es"})
-      end
+      english_whisper = %{"model" => "openai/whisper-tiny.en", "language" => "es"}
+
+      assert {:error, _} =
+               Graph.validate(graph("whisper.stt", english_whisper, "input.audio"), catalog)
 
       vits = Enum.find(Graph.node_types(catalog), &(&1.type == "vits.tts"))
       assert hd(vits.options).default == "Xenova/mms-tts-eng"
@@ -60,6 +61,28 @@ if System.get_env("AUDIOFLOW_ML") == "1" do
                Graph.validate(graph("vits.tts", %{"model" => "invented"}, "input.text"), catalog)
     end
 
+    test "validation bounds generation options before loading models" do
+      catalog = Graph.catalog([Graph.Nodes.Input, Models])
+
+      for {type, input, options} <- [
+            {"qwen3.llm", "input.text", %{}},
+            {"bumblebee.llm", "input.text", %{"model" => "HuggingFaceTB/SmolLM2-135M"}},
+            {"blip.vision", "input.image", %{}}
+          ] do
+        assert :ok = Graph.validate(graph(type, options, input), catalog)
+
+        invalid = Map.put(options, "max_new_tokens", 4097)
+        assert {:error, _} = Graph.validate(graph(type, invalid, input), catalog)
+      end
+
+      invalid = %{
+        "model" => "HuggingFaceTB/SmolLM2-135M",
+        "revision" => String.duplicate("x", 256)
+      }
+
+      assert {:error, _} = Graph.validate(graph("bumblebee.llm", invalid, "input.text"), catalog)
+    end
+
     @tag :model
     @tag timeout: 600_000
     test "multilingual VITS repositories produce non-silent PCM through the real graph adapter" do
@@ -67,11 +90,13 @@ if System.get_env("AUDIOFLOW_ML") == "1" do
       samples = %{"spa" => "Hola mundo.", "fra" => "Bonjour le monde.", "deu" => "Hallo Welt."}
 
       for {suffix, text} <- samples do
-        {module, options} = Models.adapter("vits.tts", %{model: "Xenova/mms-tts-" <> suffix})
+        adapter = Models.adapter("vits.tts", %{model: "Xenova/mms-tts-" <> suffix})
         {:ok, collector} = Agent.start_link(fn -> [] end)
 
         assert :ok =
-                 module.run(text, options, fn audio -> Agent.update(collector, &[audio | &1]) end)
+                 AudioFlow.Adapter.run(adapter, text, fn audio ->
+                   Agent.update(collector, &[audio | &1])
+                 end)
 
         chunks = Agent.get(collector, &Enum.reverse/1)
         Agent.stop(collector)

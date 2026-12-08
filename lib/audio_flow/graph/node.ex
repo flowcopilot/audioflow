@@ -6,7 +6,7 @@ defmodule AudioFlow.Graph.Node do
   `nodes/0` returns one spec per type: `:type` (a unique string), `:title`,
   `:description`, `:input` and `:output` (`:audio`, `:image`, `:text`,
   `:vector`, or `nil` for no port), and `:options`. Each option is a map with
-  `:name` (an atom), `:type` (`:string`, `:integer`, `:boolean`, or
+  `:name` (an atom), `:type` (`:string`, `:integer`, `:positive`, `:boolean`, or
   `{:enum, values}`), and optional `:required`, `:default`, and
   `:description`. An input node has no input port and needs no adapter.
 
@@ -24,7 +24,10 @@ defmodule AudioFlow.Graph.Node do
       conversation, and its output becomes the saved reply.
 
   `adapter/2` receives the type and its validated options, with atom keys and
-  defaults applied, and returns an `AudioFlow.Adapter` tuple. These descriptors
+  defaults applied, and returns an `AudioFlow.Adapter` tuple or
+  `{:error, message}` for invalid configuration. Build adapters without
+  starting inference or reading credentials, as graph validation calls this
+  function too. These descriptors
   are converted to shared Zoi schemas by `AudioFlow.Graph.OptionSchema`; their
   metadata representation remains suitable for editors. Runtime options are
   strictly typed. Editors may coerce submitted form values and omit required
@@ -44,7 +47,8 @@ defmodule AudioFlow.Graph.Node do
         }
 
   @callback nodes() :: [spec()]
-  @callback adapter(type :: String.t(), options :: map()) :: {module(), keyword()}
+  @callback adapter(type :: String.t(), options :: map()) ::
+              {module(), keyword()} | {:error, String.t()}
   @doc "Server configuration errors for a type and its unvalidated, string-keyed options."
   @callback prerequisites(type :: String.t(), options :: map()) :: [String.t()]
   @optional_callbacks adapter: 2, prerequisites: 2

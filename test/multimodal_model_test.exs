@@ -7,6 +7,7 @@ if System.get_env("AUDIOFLOW_ML") == "1" do
     alias AudioFlow.Image
     alias AudioFlow.Models
     alias AudioFlow.NxAdapter
+    alias AudioFlow.Test.FFmpeg
     alias AudioFlow.Worker
 
     setup_all do
@@ -153,7 +154,7 @@ if System.get_env("AUDIOFLOW_ML") == "1" do
       path = Path.join([Mix.Project.deps_path(), "transmuter", reference["image"]["file"]])
 
       {rgb, 0} =
-        System.cmd("ffmpeg", [
+        FFmpeg.run([
           "-v",
           "error",
           "-i",

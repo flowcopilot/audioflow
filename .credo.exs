@@ -28,6 +28,8 @@
       color: true,
       checks: %{
         enabled: [
+          {Credo.Check.Warning.LeakyEnvironment, []},
+          {Credo.Check.Warning.UnsafeToAtom, []},
           {Credo.Check.Consistency.ExceptionNames, []},
           {Credo.Check.Consistency.LineEndings, []},
           {Credo.Check.Consistency.ParameterPatternMatching, []},
@@ -185,14 +187,14 @@
           {Credo.Check.Refactor.PipeChainStart, []},
           {Credo.Check.Refactor.VariableRebinding, []},
           {Credo.Check.Warning.LazyLogging, []},
-          {Credo.Check.Warning.LeakyEnvironment, []},
-          {Credo.Check.Warning.UnsafeToAtom, []},
           {CredoNaming.Check.Consistency.ModuleFilename, []},
           {BlitzCredoChecks.ConcurrentIndexMigrations, []},
           {BlitzCredoChecks.ImproperImport, []},
           {BlitzCredoChecks.LowercaseTestNames, []},
           {BlitzCredoChecks.NoAsyncFalse, []},
           {BlitzCredoChecks.NoRampantRepos, []},
+          # Mix enforces this with its test flag. Elixir 1.20 deprecates the
+          # Code.put_compiler_option/2 call required by this check.
           {BlitzCredoChecks.SetWarningsAsErrorsInTest, []},
           {BlitzCredoChecks.StrictComparison, []},
           {BlitzCredoChecks.UseStream, []}

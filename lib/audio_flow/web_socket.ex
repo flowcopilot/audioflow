@@ -27,6 +27,7 @@ defmodule AudioFlow.WebSocket do
     * `:sample_rate` - input sample rate (16,000). With a detector, the rate
       must match the detector rate.
     * `:max_chunk_bytes` - largest binary input frame (64,000).
+    * `:max_text_bytes` - largest JSON command frame (64,000).
     * `:max_buffer_bytes` - largest committed utterance (960,000).
 
   ## Client messages
@@ -81,7 +82,7 @@ defmodule AudioFlow.WebSocket do
   @impl WebSock
   def handle_in({data, opcode: :binary}, state), do: encode(Connection.audio(data, state))
 
-  def handle_in({data, opcode: :text}, state) do
+  def handle_in({data, opcode: :text}, state) when byte_size(data) <= state.max_text_bytes do
     case JSON.decode(data) do
       {:ok, %{"type" => type} = message} ->
         encode(Connection.command(command(type, message), state))
@@ -90,6 +91,9 @@ defmodule AudioFlow.WebSocket do
         encode(Connection.command(:invalid, state))
     end
   end
+
+  def handle_in({_data, opcode: :text}, state),
+    do: encode(Connection.command(:text_too_large, state))
 
   @impl WebSock
   def handle_info(message, state), do: encode(Connection.handle_info(message, state))

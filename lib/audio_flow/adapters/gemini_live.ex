@@ -58,8 +58,8 @@ defmodule AudioFlow.Adapters.GeminiLive do
       )
 
     Socket.run(
-      Socket.url(endpoint, %{"key" => Socket.key(options)}),
-      [],
+      endpoint,
+      [{"x-goog-api-key", Socket.key(options)}],
       [Socket.json(%{setup: setup})],
       false,
       fn
@@ -78,8 +78,11 @@ defmodule AudioFlow.Adapters.GeminiLive do
         %{"serverContent" => %{"interrupted" => true}}, _ ->
           {:error, :interrupted}
 
-        %{"serverContent" => content}, sent ->
-          server_content(content, sent, emit)
+        %{"serverContent" => content}, true ->
+          server_content(content, emit)
+
+        %{"serverContent" => _}, false ->
+          {:error, :invalid_event}
 
         _, sent ->
           {:cont, sent, []}
@@ -88,21 +91,42 @@ defmodule AudioFlow.Adapters.GeminiLive do
     )
   end
 
-  defp server_content(content, sent, emit) do
-    case content(content, emit) do
-      :ok -> if content["turnComplete"], do: :done, else: {:cont, sent, []}
-      error -> error
+  defp server_content(content, emit) when is_map(content) do
+    with {:ok, input} <- transcription(content["inputTranscription"]),
+         {:ok, output} <- transcription(content["outputTranscription"]),
+         {:ok, parts} <- parts(content["modelTurn"]),
+         done when done in [nil, false, true] <- content["turnComplete"] do
+      :ok = emit_transcription(emit, :transcript, input)
+      :ok = emit_transcription(emit, :text, output)
+      emit_model_turn(parts, done, emit)
+    else
+      _ -> {:error, :invalid_event}
     end
   end
 
-  defp content(content, emit) do
-    for {field, kind} <- [{"inputTranscription", :transcript}, {"outputTranscription", :text}],
-        %{"text" => text} <- [content[field]],
-        is_binary(text),
-        do: :ok = emit.({kind, text})
+  defp server_content(_, _), do: {:error, :invalid_event}
 
-    parts = get_in(content, ["modelTurn", "parts"]) || []
+  defp emit_transcription(_, _, nil), do: :ok
+  defp emit_transcription(emit, kind, text), do: emit.({kind, text})
 
+  defp emit_model_turn(parts, done, emit) do
+    with :ok <- stream_parts(parts, emit),
+         do: if(done, do: :done, else: {:cont, true, []})
+  end
+
+  defp transcription(%{"text" => text}) when is_binary(text), do: {:ok, text}
+
+  defp transcription(fields) when is_map(fields) and not is_map_key(fields, "text"),
+    do: {:ok, nil}
+
+  defp transcription(nil), do: {:ok, nil}
+  defp transcription(_), do: :error
+
+  defp parts(%{"parts" => parts}) when is_list(parts), do: {:ok, parts}
+  defp parts(nil), do: {:ok, []}
+  defp parts(_), do: :error
+
+  defp stream_parts(parts, emit) do
     Enum.reduce_while(parts, :ok, fn
       %{"inlineData" => %{"mimeType" => "audio/pcm;rate=24000", "data" => data}}, :ok ->
         case Socket.audio_event(data, 24_000, emit) do
@@ -113,8 +137,11 @@ defmodule AudioFlow.Adapters.GeminiLive do
       %{"inlineData" => _}, _ ->
         {:halt, {:error, :unsupported_audio_format}}
 
-      _, :ok ->
+      part, :ok when is_map(part) ->
         {:cont, :ok}
+
+      _, :ok ->
+        {:halt, {:error, :invalid_event}}
     end)
   end
 end

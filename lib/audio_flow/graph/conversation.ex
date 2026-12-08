@@ -62,15 +62,31 @@ defmodule AudioFlow.Graph.Conversation do
 
   @doc "During a turn, transitions commit only if that turn succeeds; otherwise immediately."
   def event(session, event), do: AudioFlow.Session.conversation_event(session, event)
+
+  @doc "Stages a transition for a specific turn. An inactive turn returns `{:error, :stale_turn}`."
+  def event(session, turn, event), do: AudioFlow.Session.conversation_event(session, turn, event)
+
   def state(session), do: AudioFlow.Session.conversation_state(session)
 
-  @doc "A tool that stages an explicit handoff. Also usable beside Jido action tools."
+  @doc """
+  A tool that stages an explicit handoff. It uses the turn from the tool context
+  when available. A direct tool call applies only to the session scope in which
+  the tool was created.
+  """
   def tool(session, name, event) do
+    scope = GenServer.call(session, :conversation_scope)
+
     AudioFlow.Tool.new(%{
       name: name,
       description: "Transfer the conversation to #{name}",
-      run: fn _arguments ->
-        case event(session, event) do
+      run: fn _arguments, context ->
+        turn =
+          case context do
+            %{session: ^session, turn: turn} -> turn
+            _ -> scope
+          end
+
+        case event(session, turn, event) do
           :ok -> {:ok, %{handoff: name}}
           error -> error
         end

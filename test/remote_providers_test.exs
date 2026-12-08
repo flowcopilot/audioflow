@@ -100,13 +100,13 @@ defmodule AudioFlow.RemoteProvidersTest do
     assert_receive {:disconnected, ^socket}
   end
 
-  test "OpenAI fails a finished response without an input transcript after the grace time" do
+  test "OpenAI completes a finished response without an input transcript after the grace time" do
     task = start_run(OpenAIRealtime, socket_options() ++ [transcript_grace_ms: 100])
     assert_receive {:connected, socket}
     event(socket, %{type: "session.updated"})
     event(socket, %{type: "response.done", response: %{status: "completed", output: []}})
 
-    assert {:error, :transcript_timeout} = Task.await(task)
+    assert :ok = Task.await(task)
   end
 
   test "timeout_ms bounds provider time, not the time in the output callback" do
@@ -146,6 +146,8 @@ defmodule AudioFlow.RemoteProvidersTest do
 
   test "Gemini waits for setupComplete and uses manual activity with distinct PCM rates" do
     task = start_run(GeminiLive, socket_options(), 16_000)
+    assert_receive {:handshake, "/provider", "", headers}
+    assert {"x-goog-api-key", "test-key"} in headers
     assert_receive {:connected, socket}
     assert_receive {:client, ^socket, :text, %{"setup" => setup}}
     assert setup["realtimeInputConfig"]["automaticActivityDetection"]["disabled"]
@@ -172,6 +174,24 @@ defmodule AudioFlow.RemoteProvidersTest do
     assert_receive {:output, {:transcript, "Hi"}}
     assert_receive {:output, {:text, "Hello"}}
     assert_receive {:output, {:audio, %Audio{sample_rate: 24_000}}}
+  end
+
+  test "realtime providers return errors for invalid event fields" do
+    for {provider, rate, ack, message, marker} <- [
+          {GeminiLive, 16_000, %{setupComplete: %{}}, %{serverContent: %{modelTurn: "invalid"}},
+           %{"realtimeInput" => %{"activityEnd" => %{}}}},
+          {OpenAIRealtime, 24_000, %{type: "session.updated"},
+           %{type: "response.done", response: %{status: "completed", output: "invalid"}},
+           %{"type" => "response.create"}}
+        ] do
+      task = start_run(provider, socket_options(), rate)
+      assert_receive {:connected, socket}
+      assert_receive {:client, ^socket, :text, _setup}
+      event(socket, ack)
+      assert_receive {:client, ^socket, :text, ^marker}
+      event(socket, message)
+      assert {:error, :invalid_event} = Task.await(task)
+    end
   end
 
   test "Session bridges provider protocols and closes sockets on cancel, timeout and stop" do

@@ -108,10 +108,24 @@ Tool failures, timeouts (`:tool_timeout_ms`, 10,000), and oversized results
 
 ## Graph node
 
-In graphs, use the `llm.req_llm` node. Its options are `model` (a
-`provider:model` string), `base_url`, `system_prompt`, `api_key_env` (the name
-of the environment variable, never the key), `tools_profile`, and `timeout_ms`.
-The graph runner passes the session and turn to the tools as `tool_context`.
+In graphs, use the `llm.req_llm` node. Set `profile` to an entry in
+`:audio_flow, :llm_profiles`. The graph can also set `system_prompt`,
+`tools_profile`, and `timeout_ms`. The graph runner passes the session and
+turn to the tools as `tool_context`.
+
+```elixir
+config :audio_flow, :llm_profiles, %{
+  "local-chat" => [
+    model: %{provider: :openai, id: "qwen3"},
+    base_url: "http://localhost:8080/v1",
+    api_key_env: "CHAT_API_KEY"
+  ]
+}
+```
+
+Set `"profile": "local-chat"` in the graph. Move any existing graph connection
+options to the server profile. The adapter reads the API key when it makes a
+request.
 
 ## Run
 

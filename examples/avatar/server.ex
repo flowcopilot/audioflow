@@ -2,7 +2,7 @@ defmodule AvatarExample.Socket do
   @behaviour WebSock
   alias AudioFlow.Avatars.LiveAvatar
 
-  def init(opts), do: {:ok, %{opts: opts, publisher: nil}}
+  def init(opts), do: {:ok, %{opts: opts, publisher: nil, publisher_monitor: nil}}
 
   def handle_in({data, opcode: :text}, s) do
     case JSON.decode(data) do
@@ -42,13 +42,14 @@ defmodule AvatarExample.Socket do
             audio: %AudioFlow.Audio{sample_rate: 24_000, data: bytes}
           ]
 
-      case LiveAvatar.start_link(opts) do
+      case LiveAvatar.start(opts) do
         {:ok, pid} ->
-          Process.monitor(pid)
+          monitor = Process.monitor(pid)
 
           reply(%{type: "status", message: "Provisioning one finite utterance"}, %{
             s
-            | publisher: pid
+            | publisher: pid,
+              publisher_monitor: monitor
           })
 
         _ ->
@@ -92,6 +93,8 @@ defmodule AvatarExample.Socket do
   end
 
   def handle_info({LiveAvatar, pid, {:cleanup, result}}, %{publisher: pid} = s) do
+    Process.demonitor(s.publisher_monitor, [:flush])
+
     reply(
       %{
         type: "complete",
@@ -101,15 +104,16 @@ defmodule AvatarExample.Socket do
             else: "Remote stop failed; check provider dashboard."
           )
       },
-      %{s | publisher: nil}
+      %{s | publisher: nil, publisher_monitor: nil}
     )
   end
 
-  def handle_info({:DOWN, _, :process, pid, _}, %{publisher: pid} = s),
+  def handle_info({:DOWN, ref, :process, pid, _}, %{publisher: pid, publisher_monitor: ref} = s),
     do:
       reply(%{type: "complete", message: "Publisher exited; remote cleanup not confirmed"}, %{
         s
-        | publisher: nil
+        | publisher: nil,
+          publisher_monitor: nil
       })
 
   def handle_info(_, s), do: {:ok, s}
@@ -129,8 +133,16 @@ defmodule AvatarExample.Socket do
   # This is an attenuation check on a credential received directly from the
   # trusted provider, not JWT authentication. LiveKit verifies its signature.
   # Do not accept caller-supplied tokens, re-sign tokens, or expose session JWTs.
-  def subscription_only?(%{url: "wss://" <> _, token: token}) do
-    with [_, payload, _] <- String.split(token, "."),
+  @viewer_claims ~w(iss sub aud exp nbf iat jti identity name metadata attributes video)
+  @viewer_grants ~w(room roomJoin canSubscribe canPublish canPublishData hidden)
+  @disabled_grants ~w(roomAdmin roomCreate roomList roomRecord ingressAdmin canUpdateOwnMetadata recorder)
+
+  def subscription_only?(%{url: url, token: token})
+      when is_binary(url) and is_binary(token) and byte_size(token) <= 16_384 do
+    with {:ok, %{scheme: "wss", host: host, userinfo: nil}} when is_binary(host) and host != "" <-
+           URI.new(url),
+         [header, payload, signature] when header != "" and signature != "" <-
+           String.split(token, ".", parts: 4),
          {:ok, json} <- Base.url_decode64(payload, padding: false),
          {:ok, %{"exp" => exp, "video" => grant} = claims} <- JSON.decode(json),
          true <- is_integer(exp) and exp > System.system_time(:second),
@@ -142,18 +154,10 @@ defmodule AvatarExample.Socket do
            "canPublishData" => false
          } <- grant do
       is_binary(room) and room != "" and
-        Enum.all?(
-          [
-            "roomAdmin",
-            "roomCreate",
-            "roomList",
-            "roomRecord",
-            "ingressAdmin",
-            "canUpdateOwnMetadata"
-          ],
-          &(Map.get(grant, &1, false) == false)
-        ) and
-        not Map.has_key?(claims, "sip")
+        Enum.all?(claims, fn {key, _} -> key in @viewer_claims end) and
+        Enum.all?(grant, fn {key, value} ->
+          key in @viewer_grants or (key in @disabled_grants and value == false)
+        end)
     else
       _ -> false
     end

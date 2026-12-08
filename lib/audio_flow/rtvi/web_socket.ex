@@ -12,7 +12,7 @@ defmodule AudioFlow.RTVI.WebSocket do
   @impl true
   def init(options) do
     case Connection.init(options) do
-      {:events, _ready, pcm} -> {:ok, %{pcm: pcm, ready: false, rate: nil, request: nil}}
+      {:events, _ready, pcm} -> {:ok, %{pcm: pcm, ready: false, rate: nil}}
       other -> other
     end
   end
@@ -64,7 +64,7 @@ defmodule AudioFlow.RTVI.WebSocket do
          Map.keys(options) -- ["run_immediately", "audio_response"] == [] do
       # RTVI run_immediately interrupts the current response before submitting.
       case Connection.command(:cancel, state.pcm)
-           |> translate(state) do
+           |> translate(state, id) do
         {:ok, state} -> submit(content, id, state, [])
         {:push, frames, state} -> submit(content, id, state, frames)
       end
@@ -79,7 +79,8 @@ defmodule AudioFlow.RTVI.WebSocket do
   defp submit(content, id, state, frames) do
     case translate(
            Connection.command({:text, content}, state.pcm),
-           %{state | request: id}
+           state,
+           id
          ) do
       {:ok, state} -> reply(frames, state)
       {:push, new, state} -> reply(frames ++ new, state)
@@ -93,21 +94,23 @@ defmodule AudioFlow.RTVI.WebSocket do
   @impl true
   def terminate(reason, state), do: Connection.terminate(reason, state.pcm)
 
-  defp translate({:ok, pcm}, state), do: {:ok, %{state | pcm: pcm}}
+  defp translate(result, state, id \\ nil)
 
-  defp translate({:stop, reason, close, pcm}, state),
+  defp translate({:ok, pcm}, state, _id), do: {:ok, %{state | pcm: pcm}}
+
+  defp translate({:stop, reason, close, pcm}, state, _id),
     do: {:stop, reason, close, %{state | pcm: pcm}}
 
   # The producer already has the rejection and the failed turn reports it.
-  defp translate({:output_rejected, _reason, pcm}, state), do: {:ok, %{state | pcm: pcm}}
+  defp translate({:output_rejected, _reason, pcm}, state, _id), do: {:ok, %{state | pcm: pcm}}
 
-  defp translate({:events, frames, pcm}, state) do
-    {frames, state} = Connection.collect(frames, %{state | pcm: pcm}, &outgoing/2)
+  defp translate({:events, frames, pcm}, state, id) do
+    {frames, state} = Connection.collect(frames, %{state | pcm: pcm}, &outgoing(&1, &2, id))
     reply(frames, state)
   end
 
   # Keep custom media events below the SDK transport's 64 KB message bound.
-  defp outgoing({:audio, data}, state) do
+  defp outgoing({:audio, data}, state, _id) do
     frames =
       for chunk <- audio_chunks(data),
           do:
@@ -120,7 +123,7 @@ defmodule AudioFlow.RTVI.WebSocket do
     {frames, state}
   end
 
-  defp outgoing({:event, message}, state) do
+  defp outgoing({:event, message}, state, id) do
     case message do
       %{type: :output_format, sample_rate: rate} ->
         {[], %{state | rate: rate}}
@@ -131,8 +134,8 @@ defmodule AudioFlow.RTVI.WebSocket do
       %{type: :flush} ->
         {[json("bot-interrupted", nil)], state}
 
-      %{type: :error, reason: reason} = message when not is_map_key(message, :turn) ->
-        {[json("error-response", %{error: reason}, state.request || "")], state}
+      %{type: :error, reason: reason} when is_binary(id) ->
+        {[json("error-response", %{error: reason}, id)], state}
 
       %{type: :error, reason: reason} ->
         {[json("error", %{error: reason, fatal: false})], state}

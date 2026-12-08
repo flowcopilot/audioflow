@@ -36,7 +36,8 @@ Conversation.state(session)
 
 Events match exact terms; no LLM classifier or intent inference is fabricated.
 An unlisted event returns `{:error, :invalid_transition}`. Application callers can
-use `Conversation.tool/3` for explicit tool-result transitions. For an LLM-selected
+use `Conversation.tool/3` for explicit tool-result transitions. A tool with no
+turn context can act only in the session scope in which it was created. For an LLM-selected
 handoff, register the existing Jido-compatible action in trusted server config:
 
 ```elixir
@@ -52,7 +53,7 @@ Set the triage `llm.req_llm` node's `tools_profile` option to `"triage"`, its
 `AudioFlow.Graph.Handoff` accepts an `intent` string and stages `{:intent, intent}`.
 It checks the turn reference so late tool results cannot affect another turn.
 Your Jido action can likewise call
-`GenServer.call(context.session, {:conversation_event, context.turn, event})`.
+`Conversation.event(context.session, context.turn, event)`.
 The transition map allowlists destinations; model output cannot select arbitrary
 graphs or execute arbitrary modules. Do not expose trusted profile configuration
 to untrusted clients.

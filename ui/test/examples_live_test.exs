@@ -7,7 +7,7 @@ defmodule AudioFlowUIWeb.ExamplesLiveTest do
   setup do
     AudioFlowUI.TestGraphs.clear()
     on_exit(&AudioFlowUI.TestGraphs.clear/0)
-    %{conn: build_conn()}
+    %{conn: AudioFlowUI.TestGraphs.local_conn()}
   end
 
   test "examples execute workflow and evaluation and link standalone transports", %{conn: conn} do

@@ -87,7 +87,13 @@ test(
         });
       });
       const messages: RTVIMessage[] = [];
-      const transport = new AudioFlowTransport(`ws://127.0.0.1:${port}`);
+      const endpoint = `127.0.0.1:${port}`;
+      const refused = await fetch(`http://${endpoint}`, {
+        headers: { origin: "http://127.0.0.1:12345" },
+      });
+      assert.equal(refused.status, 403);
+
+      const transport = new AudioFlowTransport(`ws://${endpoint}`);
       // Observe the server wire as well as SDK callbacks; bot-tts-audio is custom media.
       const initialize = transport.initialize.bind(transport);
       transport.initialize = (options, handler) =>

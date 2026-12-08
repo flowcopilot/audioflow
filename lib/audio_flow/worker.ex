@@ -44,9 +44,19 @@ defmodule AudioFlow.Worker do
           monitor = Process.monitor(pid)
 
           try do
-            consume(request, monitor, deadline, emit)
+            case consume(request, monitor, deadline, emit) do
+              {:finished, result} ->
+                result
+
+              :timeout ->
+                cancel(pid, request)
+                {:error, :worker_timeout}
+            end
+          catch
+            kind, reason ->
+              cancel(pid, request)
+              :erlang.raise(kind, reason, __STACKTRACE__)
           after
-            cancel(pid, request)
             Process.demonitor(monitor, [:flush])
           end
 
@@ -193,7 +203,7 @@ defmodule AudioFlow.Worker do
     remaining = deadline - now()
 
     if remaining <= 0 do
-      {:error, :worker_timeout}
+      :timeout
     else
       receive_output(request, monitor, deadline, remaining, emit)
     end
@@ -207,12 +217,12 @@ defmodule AudioFlow.Worker do
         consume(request, monitor, deadline, emit)
 
       {__MODULE__, ^request, {:done, result}} ->
-        result
+        {:finished, result}
 
       {:DOWN, ^monitor, :process, _, reason} ->
-        {:error, {:worker_exit, reason}}
+        {:finished, {:error, {:worker_exit, reason}}}
     after
-      remaining -> {:error, :worker_timeout}
+      remaining -> :timeout
     end
   end
 

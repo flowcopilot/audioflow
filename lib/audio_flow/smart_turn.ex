@@ -13,13 +13,15 @@ defmodule AudioFlow.SmartTurn do
   def start_link(options), do: PacketWorker.start_link(options)
   def init(options), do: Keyword.fetch!(options, :worker)
 
-  def predict(%Audio{sample_rate: 16_000, data: pcm}, worker) do
+  def predict(audio, worker), do: predict(audio, worker, 600)
+
+  def predict(%Audio{sample_rate: 16_000, data: pcm}, worker, timeout) do
     pcm =
       if byte_size(pcm) > 256_000,
         do: binary_part(pcm, byte_size(pcm) - 256_000, 256_000),
         else: pcm
 
-    with {:ok, result} <- PacketWorker.request(worker, pcm, 500),
+    with {:ok, result} <- PacketWorker.request(worker, pcm, timeout),
          {probability, ""} <- Float.parse(result),
          true <- probability >= 0 and probability <= 1 do
       probability

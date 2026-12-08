@@ -5,7 +5,7 @@
   "scripts": {
     "test": "tsx --test transport.test.ts",
     "typecheck": "tsc --noEmit",
-    "sample": "vite --host 127.0.0.1",
+    "sample": "vite --host 127.0.0.1 --strictPort",
     "build": "vite build",
     "format:check": "prettier --check \"*.{ts,json,html,md}\""
   },

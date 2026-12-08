@@ -59,8 +59,9 @@ wideband recovery or production acoustic-quality claim is made.
 
 Input messages are capped at 100 KB and decoded media at 16 KB. Inbound media
 must carry positive media.chunk values (strings or integers). Twilio remains
-strictly sequential. Telnyx starts at chunk 1 and reorders within a configurable
-window (":reorder_window", default 32), with a 64 KB aggregate byte cap
+strictly sequential across tracks. Outbound Twilio chunks advance the sequence
+but do not enter the session. Telnyx starts at chunk 1 and reorders within a
+configurable window (":reorder_window", default 32), with a 64 KB aggregate byte cap
 (":reorder_max_bytes"). First buffered copy wins; duplicates and already delivered
 chunks are discarded. A missing chunk starts a non-extending 200 ms deadline
 (":reorder_timeout_ms"). On timeout or overflow the connection closes with 1008

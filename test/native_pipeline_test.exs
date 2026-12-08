@@ -10,6 +10,7 @@ if System.get_env("AUDIOFLOW_ML") == "1" and System.get_env("AUDIOFLOW_MEDIA") =
     alias AudioFlow.NxAdapter
     alias AudioFlow.Playback
     alias AudioFlow.STT.Bumblebee
+    alias AudioFlow.Test.FFmpeg
     alias Membrane.Testing.Notification
 
     test "recorded speech crosses the real Membrane, Whisper, Qwen3, and Kokoro path", %{
@@ -25,7 +26,7 @@ if System.get_env("AUDIOFLOW_ML") == "1" and System.get_env("AUDIOFLOW_MEDIA") =
         ])
 
       {pcm, 0} =
-        System.cmd("ffmpeg", [
+        FFmpeg.run([
           "-v",
           "error",
           "-i",

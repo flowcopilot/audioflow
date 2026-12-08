@@ -8,6 +8,18 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
     alias AudioFlow.Adapters.Demo
     alias Membrane.Testing.Pipeline
 
+    defmodule FailingOutput do
+      @behaviour AudioFlow.Output
+      @impl true
+      def start_turn(_, _), do: :ok
+      @impl true
+      def push(_, _, _), do: :ok
+      @impl true
+      def finish(_, _), do: :ok
+      @impl true
+      def flush(_, _), do: {:error, :device_gone}
+    end
+
     test "Membrane frames interrupt a reply and submit one complete utterance" do
       owner = self()
 
@@ -68,6 +80,59 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
       send(next_worker, :continue)
       assert_receive {AudioFlow, ^session, ^next_turn, {:audio, %AudioFlow.Audio{}}}
       assert_receive {AudioFlow, ^session, ^next_turn, {:done, _}}
+      assert_end_of_stream(pipeline, :input)
+    end
+
+    test "speech reports output flush errors without stopping capture" do
+      parent = self()
+
+      options =
+        Keyword.merge(Demo.options(),
+          output: {FailingOutput, nil},
+          stt:
+            {AudioFlow.Adapters.Function,
+             run: fn audio, emit ->
+               send(parent, {:transcribed, audio})
+               emit.("Hello")
+             end},
+          llm: {AudioFlow.Adapters.Function, run: fn _, _ -> Process.sleep(:infinity) end}
+        )
+
+      {:ok, session} = AudioFlow.start_session(options)
+      on_exit(fn -> if Process.alive?(session), do: AudioFlow.stop_session(session) end)
+      initial_audio = %AudioFlow.Audio{data: <<0, 0>>, sample_rate: 16_000}
+      assert {:ok, turn} = AudioFlow.submit(session, initial_audio)
+      assert_receive {:transcribed, ^initial_audio}
+
+      speech = :binary.copy(<<32_000::little-signed-16>>, 512 * 3)
+
+      spec =
+        child(:source, %Membrane.Testing.Source{
+          output: [speech],
+          stream_format: %Membrane.RawAudio{
+            sample_format: :s16le,
+            channels: 1,
+            sample_rate: 16_000
+          }
+        })
+        |> child(:input, %AudioFlow.PCMSink{
+          session: session,
+          vad: {AudioFlow.Test.FrameDetector, []},
+          voice_input: [pre_roll_ms: 0]
+        })
+
+      pipeline = Pipeline.start_link_supervised!(spec: spec)
+      assert_pipeline_notified(pipeline, :input, {:audio_flow_speech_started, ^session})
+
+      assert_pipeline_notified(
+        pipeline,
+        :input,
+        {:audio_flow_input, {:error, {:cancel, :device_gone}}}
+      )
+
+      assert_receive {AudioFlow, ^session, ^turn, {:error, {:output_flush, :device_gone}, _}}
+      assert_pipeline_notified(pipeline, :input, {:audio_flow_input, {:ok, _}})
+      assert_receive {:transcribed, %AudioFlow.Audio{data: ^speech}}
       assert_end_of_stream(pipeline, :input)
     end
 

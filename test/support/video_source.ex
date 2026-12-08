@@ -7,7 +7,8 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
     def_options(
       owner: [spec: pid()],
       frames: [spec: pos_integer(), default: 30],
-      start_pts: [spec: integer(), default: 0]
+      start_pts: [spec: integer(), default: 0],
+      hold_first_frame?: [spec: boolean(), default: false]
     )
 
     def_output_pad(:output, flow_control: :manual, accepted_format: Membrane.RawVideo)
@@ -16,7 +17,13 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
     def handle_init(_ctx, options),
       do:
         {[],
-         %{owner: options.owner, count: options.frames, index: 0, start_pts: options.start_pts}}
+         %{
+           owner: options.owner,
+           count: options.frames,
+           index: 0,
+           start_pts: options.start_pts,
+           hold_first_frame?: options.hold_first_frame?
+         }}
 
     @impl true
     def handle_playing(_ctx, state),
@@ -39,6 +46,14 @@ if System.get_env("AUDIOFLOW_MEDIA") == "1" do
         do: {[end_of_stream: :output], state}
 
     def handle_demand(:output, _, _, _ctx, state) do
+      if state.hold_first_frame? and state.index == 0 do
+        send(state.owner, {:video_requested, self()})
+
+        receive do
+          :produce_video -> :ok
+        end
+      end
+
       send(state.owner, {:video_produced, self(), state.index})
 
       buffer = %Membrane.Buffer{

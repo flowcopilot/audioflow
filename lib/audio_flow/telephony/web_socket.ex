@@ -117,6 +117,14 @@ defmodule AudioFlow.Telephony.WebSocket do
   defp stream_message(%{"event" => "media", "media" => %{"payload" => payload} = media}, state)
        when is_binary(payload) do
     cond do
+      state.provider == :twilio and media["track"] == "outbound" ->
+        # Twilio numbers all media in wire order, including outbound audio.
+        chunk = chunk_number(media["chunk"])
+
+        if ordered_twilio_chunk?(chunk, state.last_chunk),
+          do: {:ok, %{state | last_chunk: chunk}},
+          else: fail(:unordered_media, state)
+
       media["track"] == "outbound" ->
         {:ok, state}
 
@@ -158,11 +166,16 @@ defmodule AudioFlow.Telephony.WebSocket do
   defp accept_media(chunk, bytes, %{provider: :telnyx} = state), do: reorder(chunk, bytes, state)
 
   defp accept_media(chunk, bytes, state) do
-    if state.last_chunk == nil or chunk == state.last_chunk + 1,
+    if ordered_twilio_chunk?(chunk, state.last_chunk),
       do: deliver(chunk, bytes, state),
       else: fail(:unordered_media, state)
   end
 
+  defp ordered_twilio_chunk?(chunk, last),
+    do: chunk != nil and (last == nil or chunk == last + 1)
+
+  # Start at chunk 1 even if the first packet received is chunk 2.
+  # First copy wins; stale/duplicate packets never enter the resampler twice.
   defp reorder(chunk, bytes, state) do
     expected = (state.last_chunk || 0) + 1
 
@@ -267,9 +280,14 @@ defmodule AudioFlow.Telephony.WebSocket do
 
   defp output_check(audio, limit) do
     cond do
-      audio.sample_rate not in [8000, 16_000] -> {:error, :unsupported_telephony_output_rate}
-      byte_size(audio.data) > limit * 640 -> {:error, :telephony_output_too_large}
-      true -> :ok
+      audio.sample_rate not in [8000, 16_000] ->
+        {:error, :unsupported_telephony_output_rate}
+
+      byte_size(audio.data) > limit * div(audio.sample_rate, 25) ->
+        {:error, :telephony_output_too_large}
+
+      true ->
+        :ok
     end
   end
 

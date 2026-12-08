@@ -3,14 +3,7 @@ defmodule Chat.Stage do
   @behaviour AudioFlow.Adapter
 
   @impl true
-  def run(input, options, emit) do
-    stage = Keyword.fetch!(options, :stage)
-
-    case Chat.Engine.adapter(stage) do
-      nil -> {:error, {:model_loading, stage}}
-      adapter -> AudioFlow.Adapter.run(adapter, input, emit)
-    end
-  end
+  def run(input, options, emit), do: Chat.Engine.run(Keyword.fetch!(options, :stage), input, emit)
 
   def session_options do
     [

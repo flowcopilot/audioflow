@@ -172,13 +172,14 @@ CHAT_PROFILE=native mix phx.server
 ```
 
 Open <http://localhost:4000>. Set `PORT` to use another port, and
-`LOG_LEVEL=debug` to log each LiveView event.
+`LOG_LEVEL=debug` to log each LiveView event. Signing keys change on each restart
+unless you set `CHAT_SECRET_KEY_BASE` to a secret of at least 64 bytes.
 
 ## Models
 
 Select the models in the page. The first selection of a model downloads it.
-A switch applies to the next turn and keeps the conversation history. One
-model per stage stays loaded.
+When a new model is ready, it applies to the next stage call without clearing
+conversation history. An active transcription keeps its model until it ends.
 
 | Stage | Models | Runtime |
 | --- | --- | --- |

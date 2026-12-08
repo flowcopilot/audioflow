@@ -58,6 +58,8 @@ defmodule Chat.OpenAILiveTest do
     :ok
   end
 
+  defp chat_conn, do: %{build_conn() | host: "localhost"}
+
   # The server reads the provider endpoint only from its environment.
   defp openai_peer do
     server =
@@ -119,7 +121,7 @@ defmodule Chat.OpenAILiveTest do
 
   test "a new voice applies at the next call start without Apply" do
     openai_peer()
-    {:ok, view, _} = live(build_conn(), "/")
+    {:ok, view, _} = live(chat_conn(), "/")
     view |> element("#setting-voice") |> render_change(%{"voice" => "cedar"})
     {_generation, _peer, session} = connect(view)
     assert session["audio"]["output"]["voice"] == "cedar"
@@ -128,7 +130,7 @@ defmodule Chat.OpenAILiveTest do
 
   test "one connection hears several utterances while the microphone streams" do
     openai_peer()
-    {:ok, view, _} = live(build_conn(), "/")
+    {:ok, view, _} = live(chat_conn(), "/")
     view |> element("#configuration") |> render_submit(%{"mode" => "openai", "voice" => "cedar"})
     {generation, peer, session} = connect(view)
     assert session["audio"]["output"]["voice"] == "cedar"
@@ -200,7 +202,7 @@ defmodule Chat.OpenAILiveTest do
 
   test "a provider error stops the call with its code and a new call starts fresh" do
     openai_peer()
-    {:ok, view, _} = live(build_conn(), "/")
+    {:ok, view, _} = live(chat_conn(), "/")
     {generation, peer, _} = connect(view)
 
     send(
@@ -225,7 +227,7 @@ defmodule Chat.OpenAILiveTest do
 
   test "old response completion cannot close the current reply and clearing text stays clear" do
     openai_peer()
-    {:ok, view, _} = live(build_conn(), "/")
+    {:ok, view, _} = live(chat_conn(), "/")
     {_generation, peer, _} = connect(view)
 
     send(
@@ -273,7 +275,7 @@ defmodule Chat.OpenAILiveTest do
 
   test "pending transcript eviction removes waiting messages" do
     openai_peer()
-    {:ok, view, _} = live(build_conn(), "/")
+    {:ok, view, _} = live(chat_conn(), "/")
     {_generation, peer, _} = connect(view)
 
     for n <- 1..20 do

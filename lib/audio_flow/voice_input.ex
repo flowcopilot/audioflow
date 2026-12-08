@@ -194,17 +194,9 @@ defmodule AudioFlow.VoiceInput do
   end
 
   def push(%__MODULE__{} = state, %Audio{} = audio) do
-    unless Audio.valid?(audio) and audio.sample_rate == state.rate,
-      do: raise(ArgumentError, "input must be valid PCM at #{state.rate} Hz")
-
-    if byte_size(audio.data) > 960_000,
-      do: raise(ArgumentError, "input chunk exceeds 960000 bytes")
-
-    reference =
-      if state.preprocessor,
-        do: :binary.copy(<<0>>, byte_size(audio.data))
-
-    ingest(state, audio.data, reference)
+    validate_audio!(state, audio)
+    reference = if state.preprocessor, do: :binary.copy(<<0>>, byte_size(audio.data)), else: <<>>
+    push_data(state, audio.data, reference)
   end
 
   @doc "Push captured PCM with equally sized, aligned mono speaker-reference PCM."
@@ -213,23 +205,27 @@ defmodule AudioFlow.VoiceInput do
         %Audio{sample_rate: rate, data: data} = audio,
         %Audio{} = reference
       ) do
-    unless rate == state.rate and Audio.valid?(audio),
-      do: raise(ArgumentError, "input must be valid PCM at #{state.rate} Hz")
-
-    if byte_size(data) > 960_000, do: raise(ArgumentError, "input chunk exceeds 960000 bytes")
+    validate_audio!(state, audio)
 
     unless Audio.valid?(reference) and reference.sample_rate == rate and
              byte_size(reference.data) == byte_size(data),
            do: raise(ArgumentError, "reference must match capture format and length")
 
-    ingest(state, data, state.preprocessor && reference.data)
+    push_data(state, data, if(state.preprocessor, do: reference.data, else: <<>>))
   end
 
-  # Without a preprocessor nothing reads the reference, so it is never stored.
-  defp ingest(state, data, reference) do
+  defp validate_audio!(state, audio) do
+    unless Audio.valid?(audio) and audio.sample_rate == state.rate,
+      do: raise(ArgumentError, "input must be valid PCM at #{state.rate} Hz")
+
+    if byte_size(audio.data) > 960_000,
+      do: raise(ArgumentError, "input chunk exceeds 960000 bytes")
+  end
+
+  defp push_data(state, data, reference) do
     consume(
       state.pending <> data,
-      %{state | pending: <<>>, reference_pending: state.reference_pending <> (reference || <<>>)},
+      %{state | pending: <<>>, reference_pending: state.reference_pending <> reference},
       []
     )
   end
@@ -241,7 +237,8 @@ defmodule AudioFlow.VoiceInput do
         {[], state}
       else
         padding = :binary.copy(<<0>>, state.frame_bytes - byte_size(state.pending))
-        ingest(%{state | pending: <<>>}, state.pending <> padding, state.preprocessor && padding)
+
+        push_data(state, padding, if(state.preprocessor, do: padding, else: <<>>))
       end
 
     if state.speaking? do
@@ -253,13 +250,17 @@ defmodule AudioFlow.VoiceInput do
   end
 
   defp consume(data, state, events) when byte_size(data) < state.frame_bytes,
-    do: {Enum.reverse(events), %{state | pending: :binary.copy(data)}}
+    do:
+      {Enum.reverse(events),
+       %{
+         state
+         | pending: :binary.copy(data),
+           reference_pending: :binary.copy(state.reference_pending)
+       }}
 
   defp consume(data, state, events) do
     frame = :binary.copy(binary_part(data, 0, state.frame_bytes))
     rest = binary_part(data, state.frame_bytes, byte_size(data) - state.frame_bytes)
-
-    {reference, state} = take_reference(state)
 
     {frame, state} =
       case state.preprocessor do
@@ -267,6 +268,11 @@ defmodule AudioFlow.VoiceInput do
           {frame, state}
 
         {module, processor_state} ->
+          frame_bytes = state.frame_bytes
+
+          <<reference::binary-size(^frame_bytes), reference_rest::binary>> =
+            state.reference_pending
+
           {processed, processor_state} =
             module.process(
               %Audio{data: frame, sample_rate: state.rate},
@@ -278,7 +284,8 @@ defmodule AudioFlow.VoiceInput do
                    byte_size(processed.data) == state.frame_bytes,
                  do: raise(ArgumentError, "preprocessor changed PCM format or frame length")
 
-          {processed.data, %{state | preprocessor: {module, processor_state}}}
+          {processed.data,
+           %{state | preprocessor: {module, processor_state}, reference_pending: reference_rest}}
       end
 
     {probability, detector_state} =
@@ -289,17 +296,6 @@ defmodule AudioFlow.VoiceInput do
 
     {new_events, state} = step(%{state | detector_state: detector_state}, frame, probability)
     consume(rest, state, Enum.reverse(new_events, events))
-  end
-
-  defp take_reference(%{preprocessor: nil} = state), do: {nil, state}
-
-  defp take_reference(state) do
-    frame_bytes = state.frame_bytes
-
-    <<reference::binary-size(^frame_bytes), reference_rest::binary>> =
-      state.reference_pending
-
-    {reference, %{state | reference_pending: reference_rest}}
   end
 
   defp step(%{speaking?: false} = state, frame, probability) do
@@ -345,7 +341,7 @@ defmodule AudioFlow.VoiceInput do
   defp track_silence(state, probability) do
     if probability < state.limits.silence_threshold,
       do: %{state | silence_count: state.silence_count + 1},
-      else: %{stop_turn(state) | silence_count: 0}
+      else: %{stop_turn(state) | silence_count: 0, semantic_checked_at: 0}
   end
 
   defp start_speech(state) do
@@ -412,7 +408,9 @@ defmodule AudioFlow.VoiceInput do
     audio = turn_audio(state)
 
     {pid, monitor} =
-      spawn_monitor(fn -> send(owner, {token, safe_predict(module, audio, model_state)}) end)
+      spawn_monitor(fn ->
+        send(owner, {token, safe_predict(module, audio, model_state, state.semantic.timeout)})
+      end)
 
     result =
       receive do
@@ -442,7 +440,11 @@ defmodule AudioFlow.VoiceInput do
 
     {pid, monitor} =
       spawn_monitor(fn ->
-        send(owner, {:audio_flow_turn, token, safe_predict(module, audio, model_state)})
+        send(
+          owner,
+          {:audio_flow_turn, token,
+           safe_predict(module, audio, model_state, state.semantic.timeout)}
+        )
       end)
 
     timer = Process.send_after(owner, {:audio_flow_turn_timeout, token}, state.semantic.timeout)
@@ -512,8 +514,10 @@ defmodule AudioFlow.VoiceInput do
     end
   end
 
-  defp safe_predict(module, audio, model_state) do
-    module.predict(audio, model_state)
+  defp safe_predict(module, audio, model_state, timeout) do
+    if function_exported?(module, :predict, 3),
+      do: module.predict(audio, model_state, timeout),
+      else: module.predict(audio, model_state)
   rescue
     _ -> :error
   catch

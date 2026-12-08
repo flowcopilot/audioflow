@@ -153,8 +153,9 @@ defmodule AudioFlow.Transcription do
     end)
   end
 
-  defp utterances(%Audio{data: data, sample_rate: rate} = audio, vad, voice_options) do
-    input = VoiceInput.new(vad, voice_options)
+  # Push one detector frame at a time, so an utterance ends at the current offset.
+  defp utterances(%Audio{data: data, sample_rate: rate}, vad, endpoint_options) do
+    input = VoiceInput.new(vad, endpoint_options)
 
     unless input.rate == rate,
       do: raise(ArgumentError, "audio must use the detector rate of #{input.rate} Hz")
@@ -169,7 +170,9 @@ defmodule AudioFlow.Transcription do
 
         {input, offset} when offset >= total ->
           {events, _} = VoiceInput.flush(input)
-          {utterance_sections(events, total, audio.sample_rate), :done}
+          pending = byte_size(input.pending)
+          padding = if pending == 0, do: 0, else: input.frame_bytes - pending
+          {utterance_sections(events, total + padding, rate, padding), :done}
 
         {input, offset} ->
           size = min(input.frame_bytes, total - offset)
@@ -182,10 +185,11 @@ defmodule AudioFlow.Transcription do
     )
   end
 
-  defp utterance_sections(events, end_offset, rate) do
+  defp utterance_sections(events, end_offset, rate, padding \\ 0) do
     for {:utterance, audio, _reason} <- events do
-      # A flushed final frame is padded, so it can extend past the input.
-      {audio, div(max(0, end_offset - byte_size(audio.data)) * 1000, rate * 2)}
+      size = byte_size(audio.data)
+      start_ms = div(max(0, end_offset - size) * 1000, rate * 2)
+      {%{audio | data: binary_part(audio.data, 0, size - padding)}, start_ms}
     end
   end
 

@@ -63,15 +63,16 @@ defmodule AudioFlowUI.MCP.SaveGraph do
     no cycles, and a path from an input to each node. A node can have several sources and \
     targets. A "join" node runs once on the output of all its sources; a "stream" node runs \
     for each value. With "history", one node that accepts history gets the conversation. \
-    Call list_node_types for the types.\
+    Call list_node_types for the types. To replace a graph, pass the revision from get_graph as if_revision.\
     """,
     annotations: [idempotent: true]
 
   arg :graph, :any, required: true, description: "The complete graph object."
+  arg :if_revision, :string, description: "Required when replacing a saved graph."
 
   @impl true
-  def execute(%{graph: graph}, _ctx) do
-    case AudioFlowUI.Graphs.put(graph) do
+  def execute(%{graph: graph} = args, _ctx) do
+    case AudioFlowUI.Graphs.put(graph, args[:if_revision]) do
       {:ok, graph} -> {:ok, AudioFlowUI.MCP.graph_result(graph)}
       {:error, error} -> {:error, AudioFlowUI.MCP.message(error)}
     end
@@ -90,7 +91,12 @@ defmodule AudioFlowUI.MCP.ValidateGraph do
   arg :graph, :any, required: true, description: "The graph object, as for save_graph."
 
   @impl true
-  def execute(%{graph: graph}, _ctx), do: {:ok, %{"errors" => AudioFlowUI.errors(graph)}}
+  def execute(%{graph: graph}, _ctx) do
+    case AudioFlowUI.Graphs.prepare(graph) do
+      {:ok, graph} -> {:ok, %{"errors" => AudioFlowUI.errors(graph)}}
+      {:error, reason} -> {:ok, %{"errors" => [reason]}}
+    end
+  end
 end
 
 defmodule AudioFlowUI.MCP.DeleteGraph do
@@ -108,6 +114,7 @@ defmodule AudioFlowUI.MCP.DeleteGraph do
     case AudioFlowUI.Graphs.delete(id) do
       :ok -> {:ok, "Deleted graph #{inspect(id)}."}
       {:error, :not_found} -> {:error, "no graph with id #{inspect(id)}"}
+      {:error, reason} -> {:error, AudioFlowUI.MCP.message(reason)}
     end
   end
 end

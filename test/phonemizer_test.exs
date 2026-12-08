@@ -19,5 +19,10 @@ defmodule AudioFlow.PhonemizerTest do
              ESpeak.phonemize(String.duplicate("a", 16_385),
                executable: "/unused"
              )
+
+    assert {:error, :invalid_text} = ESpeak.phonemize(<<"Hi", 0>>, executable: "/unused")
+
+    assert {:error, :too_many_text_parts} =
+             ESpeak.phonemize(String.duplicate("yes,", 40), executable: "/unused")
   end
 end

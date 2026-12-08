@@ -100,7 +100,7 @@ defmodule AudioFlow.TelephonyReorderTest do
   test "output pacing emits one 20ms packet per tick and flush drops queued audio" do
     state = start()
     ref = make_ref()
-    state = %{state | pcm: %{state.pcm | turn: {ref, 1}}}
+    state = %{state | pcm: %{state.pcm | turn: {ref, 1}, output_turn: ref}}
     tag = make_ref()
     key = {state.pcm.session, ref}
     audio = %AudioFlow.Audio{sample_rate: 8000, data: :binary.copy(<<0>>, 960)}
@@ -136,7 +136,14 @@ defmodule AudioFlow.TelephonyReorderTest do
 
   defp with_turn(state) do
     ref = make_ref()
-    {%{state | pcm: %{state.pcm | turn: {ref, 1}}}, {state.pcm.session, ref}}
+    {%{state | pcm: %{state.pcm | turn: {ref, 1}, output_turn: ref}}, {state.pcm.session, ref}}
+  end
+
+  defp queue_one({state, key}) do
+    tag = make_ref()
+    assert {:ok, state} = Handler.handle_info(push_message(key, pcm8(1), tag), state)
+    assert_receive {^tag, :ok}
+    {state, key}
   end
 
   defp pcm8(packets),
@@ -192,9 +199,9 @@ defmodule AudioFlow.TelephonyReorderTest do
   end
 
   test "a push over the high-water mark waits until playout drains the queue" do
-    {state, key} = start(max_playout_packets: 2) |> with_turn()
+    {state, key} = start(max_playout_packets: 2) |> with_turn() |> queue_one()
     tag = make_ref()
-    assert {:ok, state} = Handler.handle_info(push_message(key, pcm8(3), tag), state)
+    assert {:ok, state} = Handler.handle_info(push_message(key, pcm8(2), tag), state)
     refute_receive {^tag, _}, 20
 
     {_, token} = state.playout_timer
@@ -204,9 +211,9 @@ defmodule AudioFlow.TelephonyReorderTest do
   end
 
   test "flush releases a held push with a stale turn error" do
-    {state, key} = start(max_playout_packets: 1) |> with_turn()
+    {state, key} = start(max_playout_packets: 1) |> with_turn() |> queue_one()
     tag = make_ref()
-    assert {:ok, state} = Handler.handle_info(push_message(key, pcm8(2), tag), state)
+    assert {:ok, state} = Handler.handle_info(push_message(key, pcm8(1), tag), state)
     refute_receive {^tag, _}, 20
 
     assert {:push, [{:text, _}], state} =
@@ -217,17 +224,20 @@ defmodule AudioFlow.TelephonyReorderTest do
   end
 
   test "the end of a turn and termination release a held push" do
-    {state, {session, ref} = key} = start(max_playout_packets: 1) |> with_turn()
+    {state, {session, ref} = key} = start(max_playout_packets: 1) |> with_turn() |> queue_one()
     tag = make_ref()
-    assert {:ok, held} = Handler.handle_info(push_message(key, pcm8(2), tag), state)
+    assert {:ok, held} = Handler.handle_info(push_message(key, pcm8(1), tag), state)
 
-    assert {:ok, state} = Handler.handle_info({AudioFlow, session, ref, {:cancelled, %{}}}, held)
+    assert {:push, [{:text, clear}], state} =
+             Handler.handle_info({AudioFlow, session, ref, {:cancelled, %{}}}, held)
+
+    assert JSON.decode!(clear) == %{"event" => "clear"}
     assert_receive {^tag, {:error, :stale_turn}}
     assert state.held == nil
 
     tag = make_ref()
-    {state, key} = with_turn(state)
-    assert {:ok, held} = Handler.handle_info(push_message(key, pcm8(2), tag), state)
+    {state, key} = state |> with_turn() |> queue_one()
+    assert {:ok, held} = Handler.handle_info(push_message(key, pcm8(1), tag), state)
     Handler.terminate(:normal, held)
     assert_receive {^tag, {:error, :stale_turn}}
   end
@@ -246,8 +256,16 @@ defmodule AudioFlow.TelephonyReorderTest do
     {state, key} = start(max_playout_packets: 1) |> with_turn()
     tag = make_ref()
 
+    {session, _} = key
+
+    assert {:ok, ^state} =
+             Handler.handle_info(push_message({session, make_ref()}, pcm8(2), tag), state)
+
+    assert_receive {^tag, {:error, :stale_turn}}
+    tag = make_ref()
+
     assert {:stop, {:protocol_error, :playout_limit}, _, state} =
-             Handler.handle_info(push_message(key, pcm8(5), tag), state)
+             Handler.handle_info(push_message(key, pcm8(2), tag), state)
 
     assert_receive {^tag, {:error, :telephony_output_too_large}}
     assert :queue.is_empty(state.playout) and state.playout_timer == nil

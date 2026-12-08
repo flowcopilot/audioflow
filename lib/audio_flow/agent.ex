@@ -34,9 +34,13 @@ defmodule AudioFlow.Agent do
     {:ok, String.to_existing_atom(name)}
   rescue
     ArgumentError ->
-      case :code.where_is_file(String.to_charlist(name <> ".beam")) do
-        path when is_list(path) -> {:ok, String.to_atom(name)}
-        :non_existing -> :error
+      with path when is_list(path) <- :code.where_is_file(String.to_charlist(name <> ".beam")),
+           info when is_list(info) <- :beam_lib.info(path),
+           module when is_atom(module) <- Keyword.fetch!(info, :module),
+           ^name <- Atom.to_string(module) do
+        {:ok, module}
+      else
+        _ -> :error
       end
   end
 end

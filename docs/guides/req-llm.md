@@ -8,6 +8,23 @@ inference. The input is a ReqLLM context, message list or prompt. AudioFlow's
 Graph execution supplies session and turn context to Jido tools through
 `audio_flow: [tool_context: ...]`, including conversation handoff actions.
 
+Set `:audio_flow, :llm_profiles` on the server. Select a profile by name in
+the graph. Keep the model, endpoint, and API key variable name in the server
+configuration.
+
+```elixir
+config :audio_flow, :llm_profiles, %{
+  "local-chat" => [
+    model: %{provider: :openai, id: "qwen3"},
+    base_url: "http://localhost:8080/v1",
+    api_key_env: "CHAT_API_KEY"
+  ]
+}
+```
+
+For `llm.req_llm`, replace old graph connection options with
+`"profile": "local-chat"`. The adapter reads the key when it makes a request.
+
 ## Dependency selection
 
 The root project pins the compatible minor line `~> 1.29.0`. ReqLLM 1.30.0

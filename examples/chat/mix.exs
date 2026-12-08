@@ -89,6 +89,7 @@ defmodule Chat.MixProject do
   defp aliases do
     [
       setup: ["deps.get", "assets.setup", "assets.build"],
+      test: "test --warnings-as-errors",
       "assets.setup": ["cmd --cd assets npm install"],
       "assets.build": ["compile", &colocated_hooks/1, "cmd --cd assets npm run build"]
     ]

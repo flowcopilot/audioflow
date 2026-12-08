@@ -110,8 +110,17 @@ defmodule AudioFlow.Transport.RtpInput do
   @spec push(t(), map()) :: {:ok, t()} | {:error, term()}
   def push(%__MODULE__{} = input, packet) do
     case Reorder.push(input.reorder, packet) do
-      {:ok, packets, reorder} -> play(packets, %{input | reorder: reorder})
-      {:resync, _lost, packets, reorder} -> resync(packets, %{input | reorder: reorder})
+      {:ok, packets, reorder} -> play(packets, update_reorder(input, reorder))
+      {:resync, _lost, packets, reorder} -> resync(packets, update_reorder(input, reorder))
+    end
+  end
+
+  defp update_reorder(input, reorder) do
+    if input.reorder.expected == reorder.expected do
+      %{input | reorder: reorder}
+    else
+      cancel(input)
+      %{input | gap: nil, reorder: reorder}
     end
   end
 

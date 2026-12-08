@@ -20,23 +20,29 @@ defmodule AudioFlow.ReqLLMHTTPTest do
     options =
       server(fn socket, _ ->
         HTTP.headers(socket)
+        HTTP.chunk(socket, HTTP.event("One. "))
 
-        HTTP.chunk(
-          socket,
-          HTTP.event("One. ") <>
-            HTTP.event("Two. ") <> HTTP.event("Three.", "stop") <> HTTP.done()
-        )
+        receive do
+          :continue -> :ok
+        end
+
+        HTTP.chunk(socket, HTTP.event("Two. ") <> HTTP.event("Three.", "stop") <> HTTP.done())
 
         HTTP.finish(socket)
       end)
 
     owner = self()
 
-    # Each sentence takes longer to consume than the whole timeout.
+    # The next provider read starts after a callback longer than the wait budget.
     assert :ok =
-             Bridge.run("Hello", options ++ [audio_flow: [timeout_ms: 100]], fn text ->
+             Bridge.run("Hello", options ++ [audio_flow: [timeout_ms: 1_000]], fn text ->
+               if text == "One. " do
+                 assert_receive {:http_request, server, _}
+                 Process.sleep(1_250)
+                 send(server, :continue)
+               end
+
                send(owner, {:text, text})
-               Process.sleep(150)
                :ok
              end)
 

@@ -2,6 +2,8 @@ defmodule AudioFlow.Application do
   @moduledoc false
   use Application
 
+  @compile {:no_warn_undefined, {AudioFlow.Calls, :drain, 0}}
+
   @http_pool_schema [
     size: [
       type: :pos_integer,
@@ -65,7 +67,7 @@ defmodule AudioFlow.Application do
         []
 
       options ->
-        calls = Module.concat(AudioFlow, Calls)
+        calls = AudioFlow.Calls
 
         unless Code.ensure_loaded?(calls),
           do: raise(ArgumentError, ":calls needs AudioFlow built with AUDIOFLOW_SFU=1")
@@ -79,7 +81,7 @@ defmodule AudioFlow.Application do
   # takes them over at once.
   @impl true
   def prep_stop(state) do
-    calls = Module.concat(AudioFlow, Calls)
+    calls = AudioFlow.Calls
     if Process.whereis(calls), do: calls.drain()
     state
   end

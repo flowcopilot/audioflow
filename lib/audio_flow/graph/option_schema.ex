@@ -64,7 +64,7 @@ defmodule AudioFlow.Graph.OptionSchema do
     type = descriptor_type(spec)
 
     cond do
-      type == :boolean -> validate_form(type, value in ["true", "on", true])
+      type == :boolean -> cast_boolean(value)
       not is_binary(value) -> {:error, "has an incorrect value"}
       String.trim(value) == "" -> :empty
       true -> cast_value(type, value)
@@ -74,10 +74,15 @@ defmodule AudioFlow.Graph.OptionSchema do
   defp descriptor_type(%{type: type}), do: type
   defp descriptor_type(%{"type" => "string"}), do: :string
   defp descriptor_type(%{"type" => "integer"}), do: :integer
+  defp descriptor_type(%{"type" => "positive"}), do: :positive
   defp descriptor_type(%{"type" => "boolean"}), do: :boolean
   defp descriptor_type(%{"type" => "enum", "values" => values}), do: {:enum, values}
 
-  defp cast_value(:integer = type, value) do
+  defp cast_boolean(value) when value in ["true", "on", true], do: {:ok, true}
+  defp cast_boolean(value) when value in ["false", "off", false], do: {:ok, false}
+  defp cast_boolean(_), do: {:error, "must be a boolean"}
+
+  defp cast_value(type, value) when type in [:integer, :positive] do
     case Integer.parse(String.trim(value)) do
       {integer, ""} -> validate_form(type, integer)
       _ -> {:error, "must be an integer"}

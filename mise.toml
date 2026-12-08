@@ -13,8 +13,8 @@ rust = "1.100.0"
 # sfu/scripts/gen_livekit_proto.sh, with protoc-gen-elixir from
 # `mix escript.install hex protobuf 0.17.1`.
 protoc = "36.2"
-# Call store tests (AUDIOFLOW_POSTGRES_URL) and examples/durable-call. The CI
-# service uses PostgreSQL 17 too.
+# Call store tests (AUDIOFLOW_POSTGRES_URL) and examples/durable-call. The local
+# test container also uses PostgreSQL 17.
 postgres = "17.12"
 # Git hooks and linters (see hk.pkl).
 hk = "2.14.0"

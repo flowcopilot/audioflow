@@ -27,7 +27,7 @@ defmodule Chat.PauseTest do
   end
 
   test "LiveView pause and resume require matching endpoint acks; false candidate keeps history" do
-    {:ok, view, _} = live(build_conn(), "/")
+    {:ok, view, _} = live(%{build_conn() | host: "localhost"}, "/")
     render_hook(view, "send", %{"text" => "continuity"})
     assert eventually(fn -> assigns(view).turn == nil and assigns(view).playback_turn != nil end)
     session = assigns(view).session

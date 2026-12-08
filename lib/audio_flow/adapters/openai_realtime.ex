@@ -2,12 +2,9 @@ defmodule AudioFlow.Adapters.OpenAIRealtime do
   @moduledoc """
   One committed audio turn over OpenAI's GA Realtime WebSocket protocol.
   `run/3` emits `{:transcript, text}`, `{:text, delta}`, `{:audio, Audio}`.
+  After the response completes, wait up to `:transcript_grace_ms` (1,000 ms)
+  for input transcription. A missing transcript does not fail the response.
   Use directly or in Session `:speech_to_speech`, never an STT/LLM/TTS slot.
-
-  The turn ends when the response is done and the input transcript has
-  arrived. OpenAI sends the transcript on its own schedule. If it has not
-  arrived `:transcript_grace_ms` (default 3000) after `response.done`, the turn
-  fails with `:transcript_timeout`.
 
   See
   https://flowcopilot.github.io/audioflow/docs/features/providers/
@@ -22,7 +19,7 @@ defmodule AudioFlow.Adapters.OpenAIRealtime do
   @impl true
   def validate_options(options) do
     Protocol.validate_options!(options)
-    Options.positive!(options, :transcript_grace_ms, 3_000)
+    Options.positive!(options, :transcript_grace_ms, 1_000)
     Socket.validate_options!(options)
   end
 
@@ -30,7 +27,7 @@ defmodule AudioFlow.Adapters.OpenAIRealtime do
   def run(audio, options, emit) do
     :ok = validate_options(options)
     Socket.audio!(audio, Protocol.rate())
-    grace = Keyword.get(options, :transcript_grace_ms, 3_000)
+    grace = Keyword.get(options, :transcript_grace_ms, 1_000)
 
     input = [
       Socket.json(%{type: "input_audio_buffer.append", audio: Base.encode64(audio.data)}),
@@ -43,14 +40,17 @@ defmodule AudioFlow.Adapters.OpenAIRealtime do
         "model" => options[:model]
       })
 
-    Socket.run(
-      url,
-      [{"authorization", "Bearer " <> Socket.key(options)}],
-      [Socket.json(%{type: "session.update", session: Protocol.session(options, nil)})],
-      %{sent: false, response: false, transcript: false},
-      &event(Protocol.decode(&1), &2, input, emit, grace),
-      options
-    )
+    case Socket.run(
+           url,
+           [{"authorization", "Bearer " <> Socket.key(options)}],
+           [Socket.json(%{type: "session.update", session: Protocol.session(options, nil)})],
+           %{sent: false, response: false, transcript: false},
+           &event(Protocol.decode(&1), &2, input, emit, grace),
+           options
+         ) do
+      {:error, :transcript_timeout} -> :ok
+      result -> result
+    end
   end
 
   defp event(:session_updated, %{sent: false} = state, input, _emit, _grace),

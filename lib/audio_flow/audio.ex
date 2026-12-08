@@ -5,6 +5,9 @@ defmodule AudioFlow.Audio do
 
   @type t :: %__MODULE__{data: binary(), sample_rate: pos_integer()}
 
+  @doc "Sample rates accepted by the WAV codec and whole-buffer resampler."
+  def sample_rates, do: 8_000..192_000
+
   def valid?(%__MODULE__{data: data, sample_rate: rate}) do
     is_binary(data) and rem(byte_size(data), 2) == 0 and is_integer(rate) and rate > 0
   end

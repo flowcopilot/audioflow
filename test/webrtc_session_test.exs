@@ -134,6 +134,30 @@ if System.get_env("AUDIOFLOW_WEBRTC") == "1" do
       assert_receive {Session, ^bridge, {:error, :unsupported_rtp}}, 1000
     end
 
+    test "Session offers audio without advertising a video stream" do
+      bridge =
+        start_supervised!({Session, owner: self(), session: Demo.options(), vad: {Detector, []}})
+
+      assert {:ok, %{"sdp" => sdp}} = Session.offer(bridge)
+      assert sdp =~ "m=audio "
+      refute sdp =~ "m=video "
+    end
+
+    test "each successive missing sequence number gets a full gap interval" do
+      {peer, bridge} = pair(gap_timeout_ms: 500)
+      raw(peer, 0, 0)
+      await(fn -> :sys.get_state(bridge).input.reorder.expected == 1 end)
+      raw(peer, 2, 320)
+      raw(peer, 4, 640)
+      await(fn -> map_size(:sys.get_state(bridge).input.reorder.pending) == 2 end)
+      Process.sleep(300)
+      raw(peer, 1, 160)
+      await(fn -> :sys.get_state(bridge).input.reorder.expected == 3 end)
+      refute_receive {Session, ^bridge, {:error, :rtp_gap_timeout}}, 300
+      raw(peer, 3, 480)
+      await(fn -> :sys.get_state(bridge).input.reorder.expected == 5 end)
+    end
+
     test "owner death cleans up a connected bridge" do
       target = self()
       owner = spawn(fn -> relay(target) end)
@@ -280,6 +304,28 @@ if System.get_env("AUDIOFLOW_WEBRTC") == "1" do
       fresh = packet(peer)
       assert fresh.timestamp >= 160
       assert fresh.payload == :binary.copy(<<255>>, 160)
+    end
+
+    test "a full 16 kHz turn drains its tail ahead of the next turn" do
+      {peer, bridge} = pair(max_queue_packets: 4)
+      transport = :sys.get_state(bridge).transport
+      first = make_ref()
+      next = make_ref()
+      pcm = :binary.copy(<<0x10, 0x27>>, 1296)
+      assert :ok = Transport.start_turn(transport, first)
+      assert :ok = Transport.push(transport, first, %Audio{data: pcm, sample_rate: 16_000})
+      assert :ok = Transport.finish(transport, first)
+      assert :ok = Transport.start_turn(transport, next)
+
+      initial = [packet(peer), packet(peer)]
+      silence = :binary.copy(<<0, 0>>, 160)
+      assert :ok = Transport.push(transport, next, %Audio{data: silence, sample_rate: 8000})
+      assert :ok = Transport.finish(transport, next)
+
+      packets = initial ++ for _ <- 1..4, do: packet(peer)
+      assert Enum.map(packets, & &1.timestamp) == Enum.to_list(0..800//160)
+      assert Enum.at(packets, 4).payload != MuLaw.encode(silence)
+      assert List.last(packets).payload == MuLaw.encode(silence)
     end
 
     test "speech start interrupts a Session response and stale queue cannot leak after cancel" do

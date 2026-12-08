@@ -11,7 +11,7 @@ defmodule AudioFlow.WebRTC.Transport do
   turn or a stop release it with `{:error, :stale_turn}`. A push into an empty
   queue is always accepted. `finish/2` never waits: it drains, including a
   padded final packet. `flush/2` discards pending media. Sent RTP cannot be
-  recalled and never implies remote playout.
+  recalled and never implies remote playout. A new turn preserves sealed packets.
   """
   use GenServer
   @behaviour AudioFlow.Output
@@ -35,10 +35,15 @@ defmodule AudioFlow.WebRTC.Transport do
 
   # State version for hot code upgrades. Bump it when the state shape changes,
   # and migrate the old state in code_change/3 (see the hot-upgrades guide).
-  @vsn 1
+  @vsn 2
 
   @impl true
-  def code_change(_old_vsn, state, _extra), do: {:ok, state}
+  def code_change(_old_vsn, %{sending: _} = state, _extra), do: {:ok, state}
+
+  def code_change(_old_vsn, state, _extra) do
+    queue = state.queue |> :queue.to_list() |> Enum.map(&{state.key, &1}) |> :queue.from_list()
+    {:ok, Map.merge(state, %{queue: queue, sending: state.key})}
+  end
 
   @impl true
   def init(opts) do
@@ -53,6 +58,7 @@ defmodule AudioFlow.WebRTC.Transport do
        owner: Keyword.get(opts, :owner),
        limit: limit,
        key: nil,
+       sending: nil,
        queue: :queue.new(),
        packetizer: %Packetizer{},
        timer: nil,
@@ -67,13 +73,12 @@ defmodule AudioFlow.WebRTC.Transport do
 
   @impl true
   def handle_call({:start, key}, _, s) when not is_nil(key) do
-    s = clear(s)
-    result = WebRTC.start_turn(s.peer, key)
-    {:reply, result, %{s | key: key}}
+    s = if s.sealed, do: s, else: discard_unsealed(s)
+    {:reply, :ok, %{reset_input(s) | key: key}}
   end
 
   def handle_call({:flush, key}, _, %{key: key} = s) do
-    WebRTC.flush(s.peer, key)
+    if s.sending, do: WebRTC.flush(s.peer, s.sending)
     {:reply, :ok, %{clear(s) | key: nil}}
   end
 
@@ -114,24 +119,25 @@ defmodule AudioFlow.WebRTC.Transport do
 
   @impl true
   def handle_info({:tick, token}, %{timer: {_, token}} = s) do
-    {{:value, packet}, queue} = :queue.out(s.queue)
+    {{:value, {key, packet}}, queue} = :queue.out(s.queue)
 
-    case WebRTC.publish(s.peer, s.key, :audio, packet, s.pts) do
-      :ok ->
-        s = %{
-          s
-          | queue: queue,
-            timer: nil,
-            spurt: false,
-            pts: s.pts + @frame_ms * 1000,
-            # The next deadline follows the previous one, not the time of this tick.
-            next_at: s.next_at + @frame_ms
-        }
+    with :ok <- activate_peer(s, key),
+         :ok <- WebRTC.publish(s.peer, key, :audio, packet, s.pts) do
+      s = %{
+        s
+        | queue: queue,
+          timer: nil,
+          sending: key,
+          spurt: false,
+          pts: s.pts + @frame_ms * 1000,
+          # The next deadline follows the previous one, not the time of this tick.
+          next_at: s.next_at + @frame_ms
+      }
 
-        {:noreply, s |> admit_held() |> schedule()}
-
+      {:noreply, s |> admit_held() |> schedule()}
+    else
       {:error, reason} ->
-        WebRTC.flush(s.peer, s.key)
+        WebRTC.flush(s.peer, key)
         if s.owner, do: send(s.owner, {__MODULE__, self(), {:error, reason}})
         {:noreply, %{clear(s) | error: reason}}
     end
@@ -142,6 +148,9 @@ defmodule AudioFlow.WebRTC.Transport do
 
   @impl true
   def terminate(_, s), do: clear(s)
+
+  defp activate_peer(%{sending: key}, key), do: :ok
+  defp activate_peer(s, key), do: WebRTC.start_turn(s.peer, key)
 
   defp push_error(audio, s) do
     cond do
@@ -187,7 +196,9 @@ defmodule AudioFlow.WebRTC.Transport do
     count == 0 or :queue.is_empty(s.queue) or :queue.len(s.queue) + count <= s.limit
   end
 
-  defp enqueue(s, packets), do: %{s | queue: Enum.reduce(packets, s.queue, &:queue.in/2)}
+  defp enqueue(s, packets) do
+    %{s | queue: Enum.reduce(packets, s.queue, &:queue.in({s.key, &1}, &2))}
+  end
 
   defp schedule(%{timer: nil} = s) do
     if :queue.is_empty(s.queue) do
@@ -226,14 +237,27 @@ defmodule AudioFlow.WebRTC.Transport do
   defp clear(s) do
     if s.timer, do: Process.cancel_timer(elem(s.timer, 0))
 
+    reset_input(%{s | queue: :queue.new(), timer: nil, sending: nil}, true)
+  end
+
+  defp reset_input(s, spurt \\ false) do
     %{
       release(s)
-      | queue: :queue.new(),
-        packetizer: %Packetizer{},
-        timer: nil,
+      | packetizer: %Packetizer{},
         sealed: false,
-        spurt: true,
-        error: nil
+        error: nil,
+        spurt: spurt or :queue.is_empty(s.queue)
     }
+  end
+
+  defp discard_unsealed(s) do
+    queue = :queue.filter(fn {key, _packet} -> key != s.key end, s.queue)
+
+    if s.timer && :queue.is_empty(queue) do
+      Process.cancel_timer(elem(s.timer, 0))
+      %{s | queue: queue, timer: nil}
+    else
+      %{s | queue: queue}
+    end
   end
 end

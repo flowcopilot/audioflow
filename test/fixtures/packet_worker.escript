@@ -1,5 +1,5 @@
 #!/usr/bin/env escript
-%%! -noinput
+%%! -noinput +S 1:1 +A 1
 %% Fake {packet, 4} worker for PacketWorker tests. Usage: escript packet_worker.escript LOG
 %% Logs "start" and "recv:<payload>" lines to LOG. Commands are payload prefixes:
 %%   echo*      reply with the payload
@@ -31,7 +31,11 @@ handle(Port, <<"slow:", Rest/binary>>) ->
     reply(Port, <<"slow">>);
 handle(Port, <<"hang", _/binary>>) ->
     receive {Port, eof} -> halt(0) end;
-handle(_Port, <<"die", _/binary>>) -> halt(3).
+handle(_Port, <<"die", _/binary>>) -> halt(3);
+handle(Port, <<"pid">>) -> reply(Port, list_to_binary(os:getpid()));
+handle(Port, _Pcm) ->
+    timer:sleep(650),
+    reply(Port, <<"0.9">>).
 
 reply(Port, Data) -> Port ! {self(), {command, Data}}.
 
