@@ -1,6 +1,8 @@
 defmodule AudioFlowUI.TestGraphs do
   @moduledoc false
 
+  def local_conn, do: %{Phoenix.ConnTest.build_conn() | host: "localhost"}
+
   def clear,
     do: for(graph <- AudioFlowUI.Graphs.list(), do: AudioFlowUI.Graphs.delete(graph["id"]))
 

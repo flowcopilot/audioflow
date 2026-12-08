@@ -22,6 +22,7 @@ defmodule AudioFlowUI.MCP do
   def graph_result(graph),
     do: %{
       "graph" => graph,
+      "revision" => AudioFlowUI.Graphs.revision(graph),
       "errors" => AudioFlowUI.errors(graph),
       "prerequisites" => AudioFlowUI.Prerequisites.errors(graph)
     }

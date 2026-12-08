@@ -13,24 +13,30 @@ defmodule AudioFlowUIWeb.ExamplesLive do
   end
 
   def handle_event("starter", %{"kind" => kind}, socket) when kind in ["tts", "stt", "rag"] do
-    id = AudioFlowUI.GraphEdits.unique(kind, Enum.map(AudioFlowUI.Graphs.list(), & &1["id"]))
-    {:ok, _} = Examples.starter(kind) |> Map.put("id", id) |> AudioFlowUI.Graphs.put()
-    {:noreply, push_navigate(socket, to: "/graphs/#{id}")}
+    case AudioFlowUI.Graphs.create(kind, Examples.starter(kind)) do
+      {:ok, %{"id" => id}} -> {:noreply, push_navigate(socket, to: "/graphs/#{id}")}
+      {:error, reason} -> {:noreply, assign(socket, result: {:error, reason})}
+    end
   end
 
   def handle_event("workflow", _, %{assigns: %{task: nil}} = socket),
     do: start(socket, fn -> Examples.workflow() end)
 
-  def handle_event("evaluate", params, %{assigns: %{task: nil}} = socket) do
+  def handle_event(
+        "evaluate",
+        %{"graph" => id, "script" => script} = params,
+        %{assigns: %{task: nil}} = socket
+      )
+      when is_binary(id) and is_binary(script) do
     graph =
-      if params["graph"] == "synthetic",
+      if id == "synthetic",
         do: {:ok, Examples.graph()},
-        else: AudioFlowUI.Graphs.get(params["graph"])
+        else: AudioFlowUI.Graphs.get(id)
 
     case graph do
       {:ok, graph} ->
         start(socket, fn ->
-          Examples.evaluate(graph, params["script"], params["record"] == "true")
+          Examples.evaluate(graph, script, params["record"] == "true")
         end)
 
       _ ->
@@ -73,7 +79,7 @@ defmodule AudioFlowUIWeb.ExamplesLive do
         <button phx-click="starter" phx-value-kind="stt">Create remote STT graph (mono s16le PCM)</button>
         <button phx-click="starter" phx-value-kind="rag">Create RAG graph (AUDIOFLOW_ML=1 + starter retrieval profile)</button>
         <p>
-          RAG retrieves documents; the starter reply is a synthetic echo. Replace demo.llm with llm.chat_http for generated answers.
+          RAG retrieves documents. The starter reply is a synthetic echo. Use llm.req_llm and a server LLM profile for generated answers.
         </p>
       </section>
       <section class="flex flex-col gap-3">
@@ -110,12 +116,12 @@ defmodule AudioFlowUIWeb.ExamplesLive do
         <h2>Speech-to-speech and standalone transports</h2>
         <p>OpenAI Realtime and Gemini Live emit transcript, text and audio together.
           Use the dedicated Session example or chat app; these are not single-output graph nodes.</p>
-        <a href="https://github.com/flowcopilot/audioflow/blob/feat/parallel-issue-integration/docs/providers.md">Speech-to-speech Session setup</a>
-        <a href="https://github.com/flowcopilot/audioflow/tree/feat/parallel-issue-integration/examples/chat">Chat app</a>
-        <a href="https://github.com/flowcopilot/audioflow/tree/feat/parallel-issue-integration/examples/rtvi-client">Official Pipecat SDK RTVI client (typed input/audio output)</a>
-        <a href="https://github.com/flowcopilot/audioflow/blob/feat/parallel-issue-integration/examples/telephony-loopback.exs">Telephony loopback</a>
-        <a href="https://github.com/flowcopilot/audioflow/tree/feat/parallel-issue-integration/examples/network">Encoded WebRTC loopback and finite LiveAvatar LITE publishing</a>
-        <a href="https://github.com/flowcopilot/audioflow/tree/feat/parallel-issue-integration/examples/avatar">Standalone LiveAvatar browser viewer (local server; live credentials optional)</a>
+        <a href="https://github.com/flowcopilot/audioflow/blob/main/docs/providers.md">Speech-to-speech Session setup</a>
+        <a href="https://github.com/flowcopilot/audioflow/tree/main/examples/chat">Chat app</a>
+        <a href="https://github.com/flowcopilot/audioflow/tree/main/examples/rtvi-client">Official Pipecat SDK RTVI client (typed input/audio output)</a>
+        <a href="https://github.com/flowcopilot/audioflow/blob/main/examples/telephony-loopback.exs">Telephony loopback</a>
+        <a href="https://github.com/flowcopilot/audioflow/tree/main/examples/network">Encoded WebRTC loopback and finite LiveAvatar LITE publishing</a>
+        <a href="https://github.com/flowcopilot/audioflow/tree/main/examples/avatar">Standalone LiveAvatar browser viewer (local server; live credentials optional)</a>
         <p>Network examples require their documented encoder, peer and provider setup.
           Encoded WebRTC is a standalone peer path; it does not yet bridge PCM Sessions.
           Local protocol fixtures do not establish actual peer negotiation or provider inference.</p>

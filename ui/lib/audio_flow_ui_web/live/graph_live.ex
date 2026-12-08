@@ -3,8 +3,8 @@ defmodule AudioFlowUIWeb.GraphLive do
   One graph in an editor canvas, its validation errors, and a text run.
 
   The canvas draws each node at its `"position"`, or in a column by its
-  distance from the inputs. Each edit reads the stored graph, changes it with
-  `AudioFlowUI.GraphEdits`, and saves it. A save from the MCP endpoint
+  distance from the inputs. The store applies each `AudioFlowUI.GraphEdits`
+  change to the current graph in one call. A save from the MCP endpoint
   redraws the canvas.
   """
   use Phoenix.LiveView
@@ -18,6 +18,9 @@ defmodule AudioFlowUIWeb.GraphLive do
   @column 320
   @row 180
   @grid 20
+
+  defguardp coordinate?(value) when is_number(value) and abs(value) <= 1_000_000
+  defguardp dimension?(value) when is_number(value) and value > 0 and value <= 100_000
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
@@ -38,7 +41,8 @@ defmodule AudioFlowUIWeb.GraphLive do
   end
 
   @impl true
-  def handle_event("run", %{"text" => text}, %{assigns: %{task: nil}} = socket) do
+  def handle_event("run", %{"text" => text}, %{assigns: %{task: nil}} = socket)
+      when is_binary(text) and byte_size(text) <= 16_384 do
     text = String.trim(text)
 
     if text == "" do
@@ -61,13 +65,8 @@ defmodule AudioFlowUIWeb.GraphLive do
 
   def handle_event("run_audio", %{"rate" => rate}, %{assigns: %{task: nil}} = socket)
       when rate in ["8000", "16000", "22050", "24000", "44100", "48000"] do
-    audio =
-      consume_uploaded_entries(socket, :pcm, fn %{path: path}, _ ->
-        {:ok, %AudioFlow.Audio{data: File.read!(path), sample_rate: String.to_integer(rate)}}
-      end)
-
-    case audio do
-      [audio] ->
+    case read_upload(socket, String.to_integer(rate)) do
+      [%AudioFlow.Audio{} = audio] ->
         graph = socket.assigns.graph
 
         task =
@@ -84,53 +83,67 @@ defmodule AudioFlowUIWeb.GraphLive do
 
   def handle_event("run_audio", _, socket), do: {:noreply, socket}
 
-  def handle_event("move_node", %{"id" => id, "x" => x, "y" => y}, socket),
-    do: edit(socket, &GraphEdits.move_node(&1, id, x, y))
+  def handle_event("move_node", %{"id" => id, "x" => x, "y" => y}, socket)
+      when is_binary(id) and coordinate?(x) and coordinate?(y),
+      do: edit(socket, &GraphEdits.move_node(&1, id, x, y))
 
-  def handle_event("connect", %{"from" => from, "to" => to}, socket),
-    do: edit(socket, &GraphEdits.connect(&1, from, to, socket.assigns.types))
+  def handle_event("connect", %{"from" => from, "to" => to}, socket)
+      when is_binary(from) and is_binary(to) do
+    types = socket.assigns.types
+    edit(socket, &GraphEdits.connect(&1, from, to, types))
+  end
 
-  def handle_event("disconnect", %{"from" => from, "to" => to}, socket),
-    do: edit(socket, &GraphEdits.disconnect(&1, from, to))
+  def handle_event("disconnect", %{"from" => from, "to" => to}, socket)
+      when is_binary(from) and is_binary(to),
+      do: edit(socket, &GraphEdits.disconnect(&1, from, to))
 
-  def handle_event("delete_node", %{"id" => id}, socket),
+  def handle_event("delete_node", %{"id" => id}, socket) when is_binary(id),
     do: edit(socket, &GraphEdits.delete_node(&1, id))
 
-  def handle_event("add_node", %{"type" => type}, socket) do
+  def handle_event("add_node", %{"type" => type}, socket) when is_binary(type) do
     %{"x" => x, "y" => y, "width" => width, "height" => height} = socket.assigns.view
     snap = &(round(&1 / @grid) * @grid)
     center = {snap.(x + (width - @node_width) / 2), snap.(y + (height - @node_height) / 2)}
+    types = socket.assigns.types
 
     with {:noreply, socket} <-
-           edit(socket, &GraphEdits.add_node(&1, type, center, socket.assigns.types)) do
+           edit(socket, &GraphEdits.add_node(&1, type, center, types)) do
       added = if socket.assigns.notice == nil, do: List.last(socket.assigns.graph["nodes"])
       {:noreply, if(added, do: assign(socket, selected: {:node, added["id"]}), else: socket)}
     end
   end
 
-  def handle_event("set_options", %{"node" => id} = params, socket),
-    do:
-      edit(
-        socket,
-        &GraphEdits.set_options(&1, id, params["options"] || %{}, socket.assigns.types)
-      )
+  def handle_event("set_options", %{"node" => id} = params, socket) when is_binary(id) do
+    types = socket.assigns.types
 
-  def handle_event("rename", %{"name" => name}, socket),
+    case Map.get(params, "options", %{}) do
+      options when is_map(options) ->
+        edit(socket, &GraphEdits.set_options(&1, id, options, types))
+
+      _ ->
+        {:noreply, assign(socket, notice: "Invalid node options")}
+    end
+  end
+
+  def handle_event("rename", %{"name" => name}, socket) when is_binary(name),
     do: edit(socket, &GraphEdits.rename(&1, name))
 
   def handle_event("select", params, socket) do
     selected =
       case params do
-        %{"node" => id} -> {:node, id}
-        %{"from" => from, "to" => to} -> {:edge, from, to}
+        %{"node" => id} when is_binary(id) -> {:node, id}
+        %{"from" => from, "to" => to} when is_binary(from) and is_binary(to) -> {:edge, from, to}
         _ -> nil
       end
 
     {:noreply, assign(socket, selected: selected)}
   end
 
-  def handle_event("viewport", %{"x" => _, "y" => _, "width" => _, "height" => _} = view, socket),
-    do: {:noreply, assign(socket, view: Map.take(view, ["x", "y", "width", "height"]))}
+  def handle_event("viewport", %{"x" => x, "y" => y, "width" => w, "height" => h} = view, socket)
+      when coordinate?(x) and coordinate?(y) and dimension?(w) and dimension?(h),
+      do: {:noreply, assign(socket, view: Map.take(view, ["x", "y", "width", "height"]))}
+
+  def handle_event(_, _, socket), do: {:noreply, socket}
 
   @impl true
   def handle_info({:graph_saved, %{"id" => id} = graph}, %{assigns: %{id: id}} = socket),
@@ -144,17 +157,31 @@ defmodule AudioFlowUIWeb.GraphLive do
     {:noreply, assign(socket, task: nil, run: result)}
   end
 
-  def handle_info({:DOWN, ref, :process, _, reason}, %{assigns: %{task: ref}} = socket),
-    do: {:noreply, assign(socket, task: nil, run: {:error, {:crashed, reason}})}
+  def handle_info({:DOWN, ref, :process, _, _reason}, %{assigns: %{task: ref}} = socket),
+    do: {:noreply, assign(socket, task: nil, run: {:error, "Graph run failed"})}
 
   def handle_info(_, socket), do: {:noreply, socket}
 
+  defp read_upload(socket, rate) do
+    case uploaded_entries(socket, :pcm) do
+      {[_], []} ->
+        consume_uploaded_entries(socket, :pcm, fn %{path: path}, _ -> read_pcm(path, rate) end)
+
+      _ ->
+        []
+    end
+  end
+
+  defp read_pcm(path, rate) do
+    case File.read(path) do
+      {:ok, data} -> {:ok, %AudioFlow.Audio{data: data, sample_rate: rate}}
+      {:error, _} -> {:ok, nil}
+    end
+  end
+
   defp edit(socket, change) do
-    with {:ok, graph} <- AudioFlowUI.Graphs.get(socket.assigns.id),
-         {:ok, graph} <- change.(graph),
-         {:ok, graph} <- AudioFlowUI.Graphs.put(graph) do
-      {:noreply, socket |> assign(notice: nil) |> put_graph(graph)}
-    else
+    case AudioFlowUI.Graphs.edit(socket.assigns.id, change) do
+      {:ok, graph} -> {:noreply, socket |> assign(notice: nil) |> put_graph(graph)}
       {:error, :not_found} -> {:noreply, push_navigate(socket, to: "/")}
       {:error, message} -> {:noreply, assign(socket, notice: message)}
     end
@@ -206,12 +233,24 @@ defmodule AudioFlowUIWeb.GraphLive do
 
   # A node without a position goes in the column of its longest path from an input.
   defp layout(graph) do
-    nodes = for %{"id" => id} = node <- graph["nodes"] || [], is_binary(id), do: node
-    sources = Enum.group_by(graph["edges"] || [], & &1["to"], & &1["from"])
-    depths = Map.new(nodes, &{&1["id"], depth(&1["id"], sources, MapSet.new())})
+    nodes = graph["nodes"]
+    incoming = Map.new(nodes, &{&1["id"], 0})
+
+    {targets, incoming} =
+      Enum.reduce(graph["edges"], {%{}, incoming}, fn %{"from" => from, "to" => to},
+                                                      {targets, incoming} ->
+        if Map.has_key?(incoming, from) and Map.has_key?(incoming, to) do
+          {Map.update(targets, from, [to], &[to | &1]), Map.update!(incoming, to, &(&1 + 1))}
+        else
+          {targets, incoming}
+        end
+      end)
+
+    roots = for {id, 0} <- incoming, do: id
+    depths = depths(roots, targets, incoming, %{})
 
     nodes
-    |> Enum.group_by(&depths[&1["id"]])
+    |> Enum.group_by(&Map.get(depths, &1["id"], 0))
     |> Enum.flat_map(fn {depth, column} ->
       column
       |> Enum.with_index()
@@ -222,25 +261,30 @@ defmodule AudioFlowUIWeb.GraphLive do
     end)
   end
 
-  defp position(%{"x" => x, "y" => y}, _depth, _row) when is_number(x) and is_number(y),
-    do: {x, y}
+  defp position(%{"x" => x, "y" => y}, _depth, _row)
+       when is_number(x) and abs(x) <= 1_000_000 and is_number(y) and abs(y) <= 1_000_000,
+       do: {x, y}
 
   defp position(_position, depth, row), do: {depth * @column, row * @row}
 
   defp options(%{} = options), do: Enum.sort(options)
   defp options(_), do: []
 
-  defp depth(id, sources, seen) do
-    if MapSet.member?(seen, id) do
-      0
-    else
-      seen = MapSet.put(seen, id)
+  # Update each edge once in topological order. Invalid cyclic branches stay editable.
+  defp depths([], _targets, _incoming, depths), do: depths
 
-      sources
-      |> Map.get(id, [])
-      |> Enum.map(&(depth(&1, sources, seen) + 1))
-      |> Enum.max(fn -> 0 end)
-    end
+  defp depths([id | rest], targets, incoming, depths) do
+    next = Map.get(depths, id, 0) + 1
+
+    {ready, incoming, depths} =
+      Enum.reduce(Map.get(targets, id, []), {rest, incoming, depths}, fn to,
+                                                                         {ready, incoming, depths} ->
+        count = Map.fetch!(incoming, to) - 1
+        ready = if count == 0, do: [to | ready], else: ready
+        {ready, Map.put(incoming, to, count), Map.update(depths, to, next, &max(&1, next))}
+      end)
+
+    depths(ready, targets, incoming, depths)
   end
 
   defp option_text(value) when is_binary(value), do: value

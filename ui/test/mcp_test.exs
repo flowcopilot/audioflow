@@ -16,7 +16,7 @@ defmodule AudioFlowUI.MCPTest do
     assert %{"input" => "text", "output" => "text"} = llm
 
     assert %{"type" => "string", "required" => true} =
-             Enum.find(llm["options"], &(&1["name"] == "endpoint"))
+             Enum.find(llm["options"], &(&1["name"] == "profile"))
 
     partial = Map.update!(voice(), "edges", &Enum.drop(&1, -1))
 
@@ -66,6 +66,31 @@ defmodule AudioFlowUI.MCPTest do
     assert {:ok, %{is_error: false}} = call_tool(client, "delete_graph", %{"id" => "voice"})
     assert_receive {:graph_deleted, "voice"}
     refute File.exists?(path)
+  end
+
+  test "a conditional MCP save preserves a newer editor change", %{client: client} do
+    assert {:ok, %{structured: %{"revision" => revision}}} =
+             call_tool(client, "save_graph", %{"graph" => voice()})
+
+    assert {:ok, _} =
+             AudioFlowUI.Graphs.edit("voice", &AudioFlowUI.GraphEdits.rename(&1, "New name"))
+
+    assert {:ok, %{is_error: true, text: "graph changed since it was read"}} =
+             call_tool(client, "save_graph", %{"graph" => voice(), "if_revision" => revision})
+
+    assert {:ok, %{"name" => "New name"}} = AudioFlowUI.Graphs.get("voice")
+  end
+
+  test "a file write error leaves the graph store available", %{client: client} do
+    path = Path.join(Application.fetch_env!(:audio_flow_ui, :data_dir), "blocked.json")
+    File.mkdir!(path)
+    on_exit(fn -> File.rmdir(path) end)
+
+    assert {:ok, %{is_error: true, text: "could not save the graph file"}} =
+             call_tool(client, "save_graph", %{"graph" => voice("blocked")})
+
+    assert {:ok, _} = call_tool(client, "save_graph", %{"graph" => voice()})
+    assert {:ok, %{"id" => "voice"}} = AudioFlowUI.Graphs.get("voice")
   end
 
   test "evaluation MCP tool executes saved graphs and returns assertion outcomes", %{

@@ -75,9 +75,14 @@ defmodule AudioFlowUI.Examples do
   # Evaluation uses one real session and its actual event streams. Assertions are
   # evaluated here so the production dashboard does not depend on ExUnit.
   def evaluate(graph, script, record? \\ false) do
+    AudioFlowUI.RunLimit.with_slot(fn -> evaluate_graph(graph, script, record?) end)
+  end
+
+  defp evaluate_graph(graph, script, record?) do
     with [] <- AudioFlowUI.errors(graph) ++ AudioFlowUI.Prerequisites.errors(graph),
          {:ok, steps} <- parse(script),
          {:ok, options} <- Graph.session_options(graph, AudioFlowUI.catalog()),
+         options = AudioFlowUI.Runs.limit_options(options),
          {:ok, store} <- recording_store(record?),
          {:ok, session} <- AudioFlow.start_session(options) do
       try do

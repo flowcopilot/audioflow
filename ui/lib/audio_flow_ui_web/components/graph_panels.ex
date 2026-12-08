@@ -76,7 +76,7 @@ defmodule AudioFlowUIWeb.Components.GraphPanels do
         <.option
           :for={option <- @spec["options"]}
           option={option}
-          value={Map.get(@options, option["name"])}
+          value={form_value(Map.get(@options, option["name"]))}
           field={@field}
         />
         <button class="self-start rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground">
@@ -86,6 +86,12 @@ defmodule AudioFlowUIWeb.Components.GraphPanels do
     </section>
     """
   end
+
+  defp form_value(value)
+       when is_nil(value) or is_binary(value) or is_number(value) or is_boolean(value),
+       do: value
+
+  defp form_value(value), do: inspect(value)
 
   attr :option, :map, required: true
   attr :value, :any, required: true
@@ -136,8 +142,9 @@ defmodule AudioFlowUIWeb.Components.GraphPanels do
         :if={@option["type"] != "enum"}
         id={"option-#{@option["name"]}"}
         name={"options[#{@option["name"]}]"}
-        type={if @option["type"] == "integer", do: "number", else: "text"}
-        step={@option["type"] == "integer" && "1"}
+        type={if @option["type"] in ["integer", "positive"], do: "number", else: "text"}
+        step={@option["type"] in ["integer", "positive"] && "1"}
+        min={@option["type"] == "positive" && "1"}
         value={@value}
         placeholder={@option["default"] && to_string(@option["default"])}
         required={@option["required"] == true}

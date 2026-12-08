@@ -38,7 +38,7 @@ defmodule AudioFlowUI.GraphEditsTest do
           {"true", true},
           {true, true},
           {"false", false},
-          {"", false}
+          {"off", false}
         ] do
       assert {:ok, edited} =
                GraphEdits.set_options(graph(%{}), "tool", %{"enabled" => value}, @types)
@@ -49,6 +49,7 @@ defmodule AudioFlowUI.GraphEditsTest do
     for {params, message} <- [
           {%{"count" => "3x"}, "option count must be an integer"},
           {%{"count" => 3}, "option count has an incorrect value"},
+          {%{"enabled" => ""}, "option enabled must be a boolean"},
           {%{"mode" => "other"}, "option mode must be one of fast, slow"}
         ] do
       assert {:error, ^message} = GraphEdits.set_options(graph(%{}), "tool", params, @types)

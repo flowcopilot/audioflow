@@ -10,11 +10,13 @@ defmodule AudioFlowUIWeb.GraphsLive do
 
   @impl true
   def handle_event("new_graph", _params, socket) do
-    taken = for graph <- AudioFlowUI.Graphs.list(), do: graph["id"]
-    id = AudioFlowUI.GraphEdits.unique("graph", taken)
-    {:ok, _} = AudioFlowUI.Graphs.put(%{"id" => id, "name" => "Untitled graph"})
-    {:noreply, push_navigate(socket, to: "/graphs/#{id}")}
+    case AudioFlowUI.Graphs.create("graph", %{"name" => "Untitled graph"}) do
+      {:ok, %{"id" => id}} -> {:noreply, push_navigate(socket, to: "/graphs/#{id}")}
+      {:error, reason} -> {:noreply, put_flash(socket, :error, reason)}
+    end
   end
+
+  def handle_event(_, _, socket), do: {:noreply, socket}
 
   @impl true
   def handle_info({event, _}, socket) when event in [:graph_saved, :graph_deleted],
@@ -27,6 +29,9 @@ defmodule AudioFlowUIWeb.GraphsLive do
   def render(assigns) do
     ~H"""
     <main class="mx-auto flex max-w-3xl flex-col gap-6 p-8">
+      <p :if={Phoenix.Flash.get(@flash, :error)} role="alert" class="text-destructive">
+        {Phoenix.Flash.get(@flash, :error)}
+      </p>
       <header class="flex flex-col gap-1">
         <div class="flex items-center justify-between gap-4">
           <h1 class="text-xl font-semibold">Agent graphs</h1>
@@ -40,9 +45,9 @@ defmodule AudioFlowUIWeb.GraphsLive do
           </button>
         </div>
         <p class="text-sm text-muted-foreground">
-          Coding agents can edit these graphs through MCP:
+          Coding agents can edit these graphs through MCP. Configure the token in the client.
           <code class="rounded bg-muted px-1 py-0.5 font-mono text-xs">
-            claude mcp add --transport http audioflow {@mcp_url}
+            claude mcp add --transport http audioflow {@mcp_url} --header "Authorization: Bearer $AUDIOFLOW_UI_TOKEN"
           </code>
         </p>
       </header>
