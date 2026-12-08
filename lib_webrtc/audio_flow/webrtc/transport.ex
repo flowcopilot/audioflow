@@ -2,28 +2,48 @@ defmodule AudioFlow.WebRTC.Transport do
   @moduledoc """
   Bounded, paced PCMU output for a WebRTC peer. Implements `AudioFlow.Output`.
   Accepts mono PCM16LE at 8 or 16 kHz, preserving resampler state across chunks.
-  Queue overflow fails the turn rather than growing latency without bound. One
-  extra packet is reserved for the resampler tail. `finish/2` seals the turn
-  and starts asynchronous drain. A new turn does not discard sealed media.
-  `flush/2` on the current turn discards all pending media. Sent RTP cannot be
-  recalled and never implies remote playout.
+  Packets leave on absolute 20 ms deadlines. After silence the presentation
+  time skips the idle time, which moves the RTP timestamp, and the peer marks
+  the first packet of the new talkspurt.
+
+  `push/3` applies back pressure: while `:max_queue_packets` (default 100, 2 s)
+  are queued, a push waits until enough audio has left, and `flush/2`, a new
+  turn or a stop release it with `{:error, :stale_turn}`. A push into an empty
+  queue is always accepted. `finish/2` never waits: it drains, including a
+  padded final packet. `flush/2` discards pending media. Sent RTP cannot be
+  recalled and never implies remote playout. A new turn preserves sealed packets.
   """
   use GenServer
   @behaviour AudioFlow.Output
   alias AudioFlow.Audio
-  alias AudioFlow.Telephony.MuLaw
-  alias AudioFlow.Telephony.RateConverter
+  alias AudioFlow.Telephony.Packetizer
   alias AudioFlow.WebRTC
+
+  @frame_ms 20
+  # A stream that is later than this resyncs to the clock instead of bursting.
+  @max_behind_ms 60
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
   @impl true
   def start_turn(pid, key), do: GenServer.call(pid, {:start, key})
   @impl true
-  def push(pid, key, audio), do: GenServer.call(pid, {:push, key, audio})
+  def push(pid, key, audio), do: GenServer.call(pid, {:push, key, audio}, :infinity)
   @impl true
   def finish(pid, key), do: GenServer.call(pid, {:finish, key}, :infinity)
   @impl true
   def flush(pid, key), do: GenServer.call(pid, {:flush, key})
+
+  # State version for hot code upgrades. Bump it when the state shape changes,
+  # and migrate the old state in code_change/3 (see the hot-upgrades guide).
+  @vsn 2
+
+  @impl true
+  def code_change(_old_vsn, %{sending: _} = state, _extra), do: {:ok, state}
+
+  def code_change(_old_vsn, state, _extra) do
+    queue = state.queue |> :queue.to_list() |> Enum.map(&{state.key, &1}) |> :queue.from_list()
+    {:ok, Map.merge(state, %{queue: queue, sending: state.key})}
+  end
 
   @impl true
   def init(opts) do
@@ -40,21 +60,19 @@ defmodule AudioFlow.WebRTC.Transport do
        key: nil,
        sending: nil,
        queue: :queue.new(),
-       pending: <<>>,
-       rate: nil,
-       converter: %RateConverter{},
+       packetizer: %Packetizer{},
        timer: nil,
+       held: nil,
+       spurt: true,
        sealed: false,
        pts: 0,
-       next_at: System.monotonic_time(:millisecond),
+       next_at: nil,
        error: nil
      }}
   end
 
   @impl true
   def handle_call({:start, key}, _, s) when not is_nil(key) do
-    # Session calls this in its server. Do not wait for paced playback here or
-    # in finish: cancel must remain available while RTP drains.
     s = if s.sealed, do: s, else: discard_unsealed(s)
     {:reply, :ok, %{reset_input(s) | key: key}}
   end
@@ -80,23 +98,22 @@ defmodule AudioFlow.WebRTC.Transport do
 
   def handle_call({:finish, _}, _, %{sealed: true} = s), do: {:reply, :ok, s}
 
-  def handle_call({:push, _, audio}, _, s) do
+  def handle_call({:push, _, _}, _, %{held: held} = s) when held != nil,
+    do: {:reply, {:error, :push_pending}, s}
+
+  def handle_call({:push, _, audio}, from, s) do
     case push_error(audio, s) do
-      nil when audio.data == <<>> -> {:reply, :ok, s}
-      nil -> push_audio(audio, s)
+      nil -> push_audio(audio, from, s)
       reason -> {:reply, {:error, reason}, s}
     end
   end
 
+  # The session calls finish inside its server, so it never waits for room.
+  # Keep draining afterwards so that it can still accept cancellation and
+  # deadline messages.
   def handle_call({:finish, _}, _from, s) do
-    {tail, _} =
-      if s.rate == 16_000,
-        do: RateConverter.down(:binary.copy(<<0>>, 60), s.converter),
-        else: {<<>>, s.converter}
-
-    data = s.pending <> MuLaw.encode(tail)
-    padding = rem(160 - rem(byte_size(data), 160), 160)
-    s = queue_bytes(s, data <> :binary.copy(<<255>>, padding))
+    {packets, packetizer} = Packetizer.finish(s.packetizer)
+    s = enqueue(%{s | packetizer: packetizer}, packets)
     {:reply, :ok, schedule(%{s | sealed: true})}
   end
 
@@ -106,17 +123,18 @@ defmodule AudioFlow.WebRTC.Transport do
 
     with :ok <- activate_peer(s, key),
          :ok <- WebRTC.publish(s.peer, key, :audio, packet, s.pts) do
-      # Relative scheduling prevents a delayed scheduler from bursting to catch up.
       s = %{
         s
         | queue: queue,
-          sending: key,
           timer: nil,
-          pts: s.pts + 20_000,
-          next_at: System.monotonic_time(:millisecond) + 20
+          sending: key,
+          spurt: false,
+          pts: s.pts + @frame_ms * 1000,
+          # The next deadline follows the previous one, not the time of this tick.
+          next_at: s.next_at + @frame_ms
       }
 
-      {:noreply, schedule(s)}
+      {:noreply, s |> admit_held() |> schedule()}
     else
       {:error, reason} ->
         WebRTC.flush(s.peer, key)
@@ -139,92 +157,107 @@ defmodule AudioFlow.WebRTC.Transport do
       not Audio.valid?(audio) or audio.sample_rate not in [8000, 16_000] ->
         :unsupported_pcm
 
-      s.sealed or (s.rate != nil and s.rate != audio.sample_rate) ->
+      s.sealed or (s.packetizer.rate != nil and s.packetizer.rate != audio.sample_rate) ->
         :output_format_changed
-
-      byte_size(audio.data) > s.limit * if(audio.sample_rate == 8000, do: 320, else: 640) ->
-        :queue_limit
 
       true ->
         nil
     end
   end
 
-  defp push_audio(audio, s) do
-    {data, converter} =
-      if audio.sample_rate == 16_000,
-        do: RateConverter.down(audio.data, s.converter),
-        else: {audio.data, s.converter}
-
-    case enqueue(s.pending <> MuLaw.encode(data), %{
-           s
-           | converter: converter,
-             rate: audio.sample_rate
-         }) do
-      {:ok, s} -> {:reply, :ok, schedule(s)}
-      {:error, reason} -> {:reply, {:error, reason}, s}
-    end
+  defp push_audio(audio, from, s) do
+    {packets, packetizer} = Packetizer.push(audio, s.packetizer)
+    admit(%{s | packetizer: packetizer}, from, packets)
   end
 
-  defp enqueue(data, s) do
-    count = div(byte_size(data) + 159, 160)
-
-    if :queue.len(s.queue) + count > s.limit do
-      {:error, :queue_limit}
+  # Accepts packets that fit in the queue, or any packets when the queue is
+  # empty. Otherwise the push waits in `held` and its reply waits with it.
+  defp admit(s, from, packets) do
+    if fits?(s, packets) do
+      {:reply, :ok, schedule(enqueue(s, packets))}
     else
-      {:ok, queue_bytes(s, data)}
+      {:noreply, %{s | held: {from, packets}}}
     end
   end
 
-  defp queue_bytes(s, data) do
-    queue =
-      for <<packet::binary-size(160) <- data>>, reduce: s.queue do
-        queue -> :queue.in({s.key, packet}, queue)
-      end
+  defp admit_held(%{held: {from, packets}} = s) do
+    if fits?(s, packets) do
+      GenServer.reply(from, :ok)
+      enqueue(%{s | held: nil}, packets)
+    else
+      s
+    end
+  end
 
-    rest = rem(byte_size(data), 160)
-    pending = :binary.copy(binary_part(data, byte_size(data) - rest, rest))
-    %{s | queue: queue, pending: pending}
+  defp admit_held(s), do: s
+
+  defp fits?(s, packets) do
+    count = length(packets)
+    count == 0 or :queue.is_empty(s.queue) or :queue.len(s.queue) + count <= s.limit
+  end
+
+  defp enqueue(s, packets) do
+    %{s | queue: Enum.reduce(packets, s.queue, &:queue.in({s.key, &1}, &2))}
   end
 
   defp schedule(%{timer: nil} = s) do
     if :queue.is_empty(s.queue) do
       s
     else
+      s = resync(s, System.monotonic_time(:millisecond))
       token = make_ref()
-      delay = max(0, s.next_at - System.monotonic_time(:millisecond))
-      timer = Process.send_after(self(), {:tick, token}, delay)
+      timer = Process.send_after(self(), {:tick, token}, s.next_at, abs: true)
       %{s | timer: {timer, token}}
     end
   end
 
   defp schedule(s), do: s
 
-  defp clear(s) do
-    if s.timer, do: Process.cancel_timer(elem(s.timer, 0))
-    reset_input(%{s | queue: :queue.new(), timer: nil, sending: nil})
+  # The start of a talkspurt, or a stream that fell far behind, begins at the
+  # clock. The presentation time skips the idle time, so the peer sees a gap in
+  # the RTP timestamps and marks the first packet of the new talkspurt.
+  defp resync(%{next_at: nil} = s, now), do: %{s | next_at: now}
+
+  defp resync(s, now) do
+    behind = now - s.next_at
+
+    if behind > @max_behind_ms or (s.spurt and behind > 0),
+      do: %{s | next_at: now, pts: s.pts + behind * 1000},
+      else: s
   end
 
-  defp reset_input(s) do
+  # Answers a waiting push, because its turn has ended.
+  defp release(%{held: {from, _}} = s) do
+    GenServer.reply(from, {:error, :stale_turn})
+    %{s | held: nil}
+  end
+
+  defp release(s), do: s
+
+  defp clear(s) do
+    if s.timer, do: Process.cancel_timer(elem(s.timer, 0))
+
+    reset_input(%{s | queue: :queue.new(), timer: nil, sending: nil}, true)
+  end
+
+  defp reset_input(s, spurt \\ false) do
     %{
-      s
-      | pending: <<>>,
-        converter: %RateConverter{},
+      release(s)
+      | packetizer: %Packetizer{},
         sealed: false,
-        rate: nil,
-        error: nil
+        error: nil,
+        spurt: spurt or :queue.is_empty(s.queue)
     }
   end
 
   defp discard_unsealed(s) do
     queue = :queue.filter(fn {key, _packet} -> key != s.key end, s.queue)
-    s = %{s | queue: queue}
 
     if s.timer && :queue.is_empty(queue) do
       Process.cancel_timer(elem(s.timer, 0))
-      %{s | timer: nil}
+      %{s | queue: queue, timer: nil}
     else
-      s
+      %{s | queue: queue}
     end
   end
 end

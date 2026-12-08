@@ -29,6 +29,7 @@ defmodule AudioFlow.STT.ReqLLM do
   language, and emits text.
   """
   @behaviour AudioFlow.Adapter
+  alias AudioFlow.Adapters.Options
   alias AudioFlow.Adapters.Providers.ReqLLMOptions
   alias AudioFlow.Audio
   alias AudioFlow.STT
@@ -36,10 +37,19 @@ defmodule AudioFlow.STT.ReqLLM do
   alias ReqLLM.Transcription.Result
 
   @impl true
+  def validate_options(options) do
+    {_common, rest} = STT.split_options!(options)
+    Options.optional_api_key!(rest)
+    Options.optional_string!(rest, :base_url)
+    :ok
+  end
+
+  @impl true
   def run(%Audio{} = audio, options, emit) do
     unless Audio.valid?(audio) and audio.data != <<>>,
       do: raise(ArgumentError, "expected nonempty mono s16le PCM")
 
+    :ok = validate_options(options)
     {common, options} = STT.split_options!(options)
 
     with {:ok, model} <- ReqLLMOptions.model(model_input(common.model)),

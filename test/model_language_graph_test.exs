@@ -90,11 +90,13 @@ if System.get_env("AUDIOFLOW_ML") == "1" do
       samples = %{"spa" => "Hola mundo.", "fra" => "Bonjour le monde.", "deu" => "Hallo Welt."}
 
       for {suffix, text} <- samples do
-        {module, options} = Models.adapter("vits.tts", %{model: "Xenova/mms-tts-" <> suffix})
+        adapter = Models.adapter("vits.tts", %{model: "Xenova/mms-tts-" <> suffix})
         {:ok, collector} = Agent.start_link(fn -> [] end)
 
         assert :ok =
-                 module.run(text, options, fn audio -> Agent.update(collector, &[audio | &1]) end)
+                 AudioFlow.Adapter.run(adapter, text, fn audio ->
+                   Agent.update(collector, &[audio | &1])
+                 end)
 
         chunks = Agent.get(collector, &Enum.reverse/1)
         Agent.stop(collector)

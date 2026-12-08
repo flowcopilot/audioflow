@@ -8,6 +8,7 @@ defmodule AudioFlow.PacketWorker do
   def request(worker, data, timeout) when is_integer(timeout) and timeout > 0 do
     GenServer.call(worker, {:request, data, OSProcess.now() + timeout}, timeout + 1000)
   catch
+    :exit, {:timeout, _} -> {:error, :timeout}
     :exit, _ -> {:error, :unavailable}
   end
 
@@ -30,9 +31,9 @@ defmodule AudioFlow.PacketWorker do
 
   @impl true
   def handle_call({:request, data, deadline}, {caller, _}, state) do
-    with :ok <- check_deadline(deadline),
+    with :ok <- check_request(caller, deadline),
          {:ok, port} <- ready_port(state, deadline) do
-      case send_request(port, data, deadline) do
+      case send_request(port, data, caller, deadline) do
         :ok ->
           monitor = Process.monitor(caller)
           reply = response(port, deadline, monitor)
@@ -55,7 +56,7 @@ defmodule AudioFlow.PacketWorker do
     do: {:noreply, %{state | port: nil}}
 
   def handle_info({port, _}, state) when is_port(port), do: {:noreply, state}
-  def handle_info({:EXIT, port, _}, state) when is_port(port), do: {:noreply, state}
+  def handle_info(_message, state), do: {:noreply, state}
 
   @impl true
   def terminate(_reason, %{port: port}) when is_port(port), do: OSProcess.stop(port)
@@ -82,11 +83,14 @@ defmodule AudioFlow.PacketWorker do
     error in [ArgumentError, ErlangError] -> {:error, {:worker_start, Exception.message(error)}}
   end
 
-  defp check_deadline(deadline),
-    do: if(OSProcess.remaining(deadline) == 0, do: {:error, :timeout}, else: :ok)
+  defp check_request(caller, deadline) do
+    if OSProcess.remaining(deadline) == 0 or not Process.alive?(caller),
+      do: {:error, :timeout},
+      else: :ok
+  end
 
-  defp send_request(port, data, deadline) do
-    with :ok <- check_deadline(deadline) do
+  defp send_request(port, data, caller, deadline) do
+    with :ok <- check_request(caller, deadline) do
       if Port.command(port, data, [:nosuspend]), do: :ok, else: {:error, :busy}
     end
   rescue

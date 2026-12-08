@@ -8,6 +8,9 @@ export default defineConfig({
   site: 'https://flowcopilot.github.io',
   base: '/audioflow',
   trailingSlash: 'always',
+  // Starlight 0.43 stopped forcing this. Keep the low-specificity :where()
+  // selectors that the overrides in src/styles/docs.css were written against.
+  scopedStyleStrategy: 'where',
   integrations: [
     starlight({
       title: 'AudioFlow',
@@ -46,6 +49,7 @@ export default defineConfig({
             'docs/guides/output',
             'docs/guides/websocket',
             'docs/guides/telemetry',
+            'docs/guides/hot-upgrades',
           ],
         },
         {
@@ -53,6 +57,9 @@ export default defineConfig({
           items: [
             'docs/features/providers',
             'docs/features/transports',
+            'docs/features/sfu',
+            'docs/features/moq',
+            'docs/features/durable-calls',
             'docs/features/webrtc-avatars',
             'docs/features/input-processing',
             'docs/features/interruption',

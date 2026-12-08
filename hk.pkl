@@ -1,6 +1,6 @@
-amends "package://github.com/jdx/hk/releases/download/v2.11.0/hk@2.11.0#/Config.pkl"
+amends "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Config.pkl"
 
-import "package://github.com/jdx/hk/releases/download/v2.11.0/hk@2.11.0#/Builtins.pkl"
+import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtins.pkl"
 
 exclude = List("deps/**", "_build/**", "**/node_modules/**", "priv/static/**")
 
@@ -8,6 +8,53 @@ exclude = List("deps/**", "_build/**", "**/node_modules/**", "priv/static/**")
 local clean_git_env = "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE "
 
 local elixir_glob = List("**/*.ex", "**/*.exs")
+
+// The test container. Steps that run in it rerun when it changes. A step with `dir`
+// only sees files under that directory, so container steps run from the root.
+local container_files = List("docker/**", "scripts/docker-test.sh")
+
+// ui/, sfu/ and examples/chat are separate Mix projects. Their formatter plugins and
+// tests need their own deps, so their steps run inside the project directory.
+// `test_env` is a prefix for the test command, such as "CHAT_PROFILE=demo ". With
+// `docker`, the tests run in the Linux container of scripts/docker-test.sh, for
+// projects whose native libraries (ex_libsrtp) do not load on every host.
+local function subproject_steps(name: String, path: String, test_env: String, docker: Boolean) =
+  new Mapping<String, Step> {
+    ["\(name)-format"] {
+      dir = path
+      glob = elixir_glob
+      check = "mix deps.get --check-locked > /dev/null && mix format --check-formatted"
+    }
+    ["\(name)-test"] {
+      dir = if (docker) null else path
+      glob =
+        if (docker) List("\(path)/**/*.ex", "\(path)/**/*.exs", "\(path)/mix.lock") + container_files
+        else elixir_glob + List("mix.lock")
+      check =
+        if (docker) clean_git_env + "scripts/docker-test.sh --project \(path)"
+        else clean_git_env + test_env + "mix deps.get --check-locked > /dev/null && " + test_env + "mix test"
+      depends = List("\(name)-format")
+    }
+  }
+
+// The TypeScript example clients: unit tests, typecheck and production build.
+local function example_client_steps(name: String, path: String) =
+  new Mapping<String, Step> {
+    ["\(name)"] {
+      dir = path
+      glob = List("\(path)/**")
+      check = "npm ci --no-audit --no-fund && npm test && npm run typecheck && npm run build"
+    }
+  }
+
+// A subproject's assets: npm install and the esbuild/rolldown build. `extra` runs
+// before the build, such as JavaScript unit tests.
+local function assets_step(path: String, extra: String) =
+  new Step {
+    dir = path
+    glob = List("\(path)/assets/**", "\(path)/lib/**")
+    check = "npm --prefix assets ci --no-audit --no-fund && " + extra + "mix assets.build"
+  }
 
 // Shared steps: these make up the pre-commit, check and fix hooks.
 steps = new Mapping<String, Step | Group> {
@@ -31,18 +78,10 @@ steps = new Mapping<String, Step | Group> {
   // ── tier 3: formatters ──
   ["ruff-format"] = (Builtins.ruff_format) { depends = List("ruff") }
   ["rumdl-format"] = (Builtins.rumdl_format) { depends = List("rumdl") }
-  // ui/ and examples/chat are separate Mix projects with their own formatter
-  // plugins, which need those projects' deps.
+  // ui/, sfu/, releases/ and examples/chat have their own formatter configs (see the
+  // pre-push subproject steps).
   ["mix-format"] = (Builtins.mix_fmt) {
-    exclude = List("deps/**/*", "ui/**", "examples/chat/**")
-  }
-  ["ui-format"] {
-    glob = List("ui/**/*.ex", "ui/**/*.exs")
-    check = "cd ui && mix format --check-formatted"
-  }
-  ["chat-format"] {
-    glob = List("examples/chat/**/*.ex", "examples/chat/**/*.exs")
-    check = "cd examples/chat && CHAT_PROFILE=demo mix format --check-formatted"
+    exclude = List("deps/**/*", "ui/**", "examples/chat/**", "sfu/**", "releases/**")
   }
 
   // ── tier 4: whole-repo hygiene ──
@@ -53,9 +92,13 @@ steps = new Mapping<String, Step | Group> {
       ["newlines"] = (Builtins.newlines) { exclude = List("validation/**") }
     }
   }
+
+  // ── tier 5: validators ──
+  ["shellcheck"] = Builtins.shellcheck
 }
 
-// Slow, whole-project checks for the core build profile.
+// Slow, whole-project checks. These are the test gate: CI runs only the SFU hot
+// upgrade and the website build.
 local slow_steps = new Mapping<String, Step> {
   // New issues relative to main, so existing findings don't block pushes.
   ["credo"] {
@@ -66,11 +109,13 @@ local slow_steps = new Mapping<String, Step> {
     glob = elixir_glob
     check = "mix typecheck"
   }
-  // Builds into _build/core_webrtc, so it can run alongside the core steps.
-  // Needs the OpenSSL dev headers for ex_dtls.
-  ["mix-typecheck-webrtc"] {
-    glob = elixir_glob
-    check = "AUDIOFLOW_WEBRTC=1 mix typecheck"
+  // Every optional source directory (ML, media, WebRTC, SFU, MoQ) in one build, typechecked
+  // and tested in a Linux container with its own deps and _build volumes, so native
+  // libraries do not depend on the host. Model tests stay excluded by
+  // test/test_helper.exs. Needs a running Docker daemon.
+  ["all-profiles-docker"] {
+    glob = elixir_glob + List("mix.lock") + container_files
+    check = clean_git_env + "scripts/docker-test.sh"
   }
   ["mix-dialyzer"] {
     glob = elixir_glob
@@ -78,14 +123,50 @@ local slow_steps = new Mapping<String, Step> {
   }
   ["mix-deps-audit"] {
     glob = List("mix.exs", "mix.lock")
-    check = "mix deps.audit && mix hex.audit"
+    // mix_audit runs git in its advisory checkout; the hook's GIT_DIR would point it here.
+    check = clean_git_env + "mix deps.audit && mix hex.audit"
   }
   ["mix-test"] {
-    glob = elixir_glob
-    check = clean_git_env + "mix test --warnings-as-errors"
+    glob = elixir_glob + List("mix.lock")
+    check = clean_git_env + "mix test --warnings-as-errors test examples/avatar/server_test.exs"
     // Same MIX_ENV and build directory as mix-typecheck.
     depends = List("mix-typecheck")
   }
+  ["telephony-loopback"] {
+    glob = elixir_glob
+    check = clean_git_env + "MIX_ENV=test mix run examples/telephony-loopback.exs"
+    depends = List("mix-test")
+  }
+  ...example_client_steps("rtvi-client", "examples/rtvi-client")
+  ...example_client_steps("avatar-client", "examples/avatar")
+  ...subproject_steps("sfu", "sfu", "", true)
+  // livekit-client in headless Chromium and the Python SDK against the SFU.
+  ["sfu-livekit-compat"] {
+    glob = List("sfu/**") + container_files
+    check =
+      clean_git_env + "scripts/docker-test.sh --project sfu env MIX_ENV=dev sh -c "
+        + "'mix deps.get --check-locked > /dev/null && mix compile && compat/run.sh'"
+    depends = List("sfu-test")
+  }
+  // Calls across the SFU and AudioFlow agents. The releases lock has only the core
+  // and SFU deps of AudioFlow, so the other profiles are off.
+  ["releases-test"] {
+    glob = List("releases/**", "sfu/**", "lib/**", "lib_sfu/**", "mix.exs", "mix.lock")
+      + container_files
+    check =
+      clean_git_env
+        + "scripts/docker-test.sh --project releases env AUDIOFLOW_ML=0 AUDIOFLOW_MEDIA=0 "
+        + "AUDIOFLOW_WEBRTC=0 AUDIOFLOW_MOQ=0 sh -c "
+        + "'mix deps.get --check-locked > /dev/null && mix test'"
+  }
+  ...subproject_steps("ui", "ui", "", false)
+  ["ui-assets"] = (assets_step("ui", "")) { depends = List("ui-test") }
+  // The chat tests expect the demo profile (no model processes). Its default on macOS is native.
+  ...subproject_steps("chat", "examples/chat", "CHAT_PROFILE=demo ", false)
+  ["chat-assets"] = (assets_step(
+    "examples/chat",
+    "node --test assets/test/audio.test.js && CHAT_PROFILE=demo "
+  )) { depends = List("chat-test") }
 }
 
 hooks {
@@ -95,8 +176,9 @@ hooks {
     }
   }
   ["pre-push"] {
+    // The slow credo step checks the whole branch, so it replaces the HEAD-only one.
     steps = new Mapping<String, Step | Group> {
-      ...module.steps
+      ...module.steps.toMap().remove("credo")
       ...slow_steps
     }
   }

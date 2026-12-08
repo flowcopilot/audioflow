@@ -152,8 +152,14 @@ defmodule AudioFlow.GraphCheckpointTest do
         do: assert_receive({:synth_wait, _}),
         else: assert_receive({:waiting, _})
 
-      state = :sys.get_state(session)
-      assert :ok = Output.acknowledge(session, turn, state.active.playout.emitted)
+      emitted_ns =
+        case mode do
+          :branch -> 500_000
+          :join -> 0
+          _ -> 125_000
+        end
+
+      assert :ok = Output.acknowledge(session, turn, emitted_ns)
       assert :ok = AudioFlow.cancel(session)
       {:ok, _} = AudioFlow.submit(session, %Text{data: "next"})
       assert_receive {:prompt, [%{content: "next"}]}
@@ -168,13 +174,13 @@ defmodule AudioFlow.GraphCheckpointTest do
 
   test "resampling before transcription does not count toward heard speech" do
     session = start(:resampling)
-    input = %Audio{data: <<0, 0, 0, 0, 0, 0, 0, 0>>, sample_rate: 8_000}
+    input = %Audio{data: :binary.copy(<<0, 0>>, 160), sample_rate: 8_000}
     {:ok, turn} = AudioFlow.submit(session, input)
 
     assert_receive {AudioFlow, ^session, ^turn,
                     {:audio, %Audio{sample_rate: 16_000, data: data}, "resample"}}
 
-    assert byte_size(data) == 16
+    assert byte_size(data) == 640
     assert_receive {:prompt, [%{content: "Hello"}]}
     assert_receive {:waiting, _}
     assert {:error, :invalid_playback_offset} = Output.acknowledge(session, turn, 250_001)

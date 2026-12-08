@@ -13,12 +13,10 @@ defmodule AudioFlow.CrossFeatureAcceptanceTest do
   alias AudioFlow.Text
   alias AudioFlow.VoiceInput
 
-  setup do
-    root =
-      Path.join(System.tmp_dir!(), "audioflow-acceptance-#{System.unique_integer([:positive])}")
+  @moduletag :tmp_dir
 
+  setup %{tmp_dir: root} do
     {:ok, store} = Store.new(root)
-    on_exit(fn -> File.rm_rf!(root) end)
     %{store: store, root: root}
   end
 
@@ -95,8 +93,11 @@ defmodule AudioFlow.CrossFeatureAcceptanceTest do
       |> Keyword.put(:history, true)
       |> Keyword.put(
         :llm,
-        {AudioFlow.Adapters.ChatHTTP,
-         endpoint: endpoint, model: "protocol-fixture", tools: [tool]}
+        {AudioFlow.Adapters.ReqLLM,
+         base_url: String.replace_suffix(endpoint, "/chat/completions", ""),
+         model: %{provider: :openai, id: "protocol-fixture"},
+         api_key: "local",
+         audio_flow: [tools: [tool]]}
       )
 
     {:ok, session} = AudioFlow.start_session(options)

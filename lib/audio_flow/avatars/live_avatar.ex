@@ -112,7 +112,7 @@ defmodule AudioFlow.Avatars.LiveAvatar do
          publish
        ) do
     publish.()
-    {:wait, :waiting_for_viewer, [], 15_000}
+    {:wait, :waiting_for_viewer, [], 15_000, :viewer_timeout}
   end
 
   defp event(
@@ -130,9 +130,7 @@ defmodule AudioFlow.Avatars.LiveAvatar do
     do: {:cont, :waiting_for_connection, []}
 
   defp event({:message, :viewer_ready}, :waiting_for_viewer, pcm, id, _),
-    do: {:wait, :speaking, speech_frames(pcm, id), nil}
-
-  defp event(:idle, :waiting_for_viewer, _, _, _), do: {:error, :viewer_timeout}
+    do: {:wait, :speaking, speech_frames(pcm, id), nil, nil}
 
   defp event(%{"type" => "agent.speak_ended", "source_event_id" => source}, :speaking, _, id, _)
        when is_binary(source) do

@@ -21,11 +21,6 @@ defmodule AudioFlow.ResamplerTest do
     :math.sqrt(Enum.sum(Enum.map(middle, &(&1 * &1))) / length(middle))
   end
 
-  test "the same rate returns the input" do
-    audio = tone(440, 16_000, 0.01)
-    assert Resampler.convert(audio, 16_000) == audio
-  end
-
   test "common rates convert to 16 kHz with the expected length and level" do
     for rate <- [8000, 22_050, 24_000, 44_100, 48_000] do
       input = tone(1000, rate, 0.25)

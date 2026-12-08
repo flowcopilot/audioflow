@@ -11,6 +11,8 @@
           "lib_ml/",
           "lib_media/",
           "lib_webrtc/",
+          "lib_sfu/",
+          "lib_moq/",
           "test/",
           "ui/lib/",
           "ui/test/",

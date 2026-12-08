@@ -8,7 +8,7 @@ defmodule AudioFlow.Graph do
         "nodes" => [
           %{"id" => "mic", "type" => "input.audio"},
           %{"id" => "stt", "type" => "demo.stt"},
-          %{"id" => "llm", "type" => "llm.chat_http",
+          %{"id" => "llm", "type" => "llm.req_llm",
             "options" => %{"profile" => "local-chat"}},
           %{"id" => "tts", "type" => "demo.tts"}
         ],
@@ -36,7 +36,7 @@ defmodule AudioFlow.Graph do
   alias AudioFlow.Graph.Nodes
   alias AudioFlow.Graph.OptionSchema
 
-  @default_nodes [Nodes.Input, Nodes.Audio, Nodes.Demo, Nodes.ChatHTTP, Nodes.RAG]
+  @default_nodes [Nodes.Input, Nodes.Audio, Nodes.Demo, Nodes.ReqLLM, Nodes.RAG]
   @kinds [:audio, :image, :text, :vector]
   @events [:transcript, :description, :text, :audio, :image, :vector]
   @settings %{
@@ -58,7 +58,6 @@ defmodule AudioFlow.Graph do
   defp add_type(catalog, module, spec),
     do: Map.put(catalog, spec.type, {module, complete_spec(spec)})
 
-  # Defaults for the optional spec keys. See `AudioFlow.Graph.Node`.
   defp complete_spec(spec) do
     spec =
       Map.merge(
@@ -321,7 +320,6 @@ defmodule AudioFlow.Graph do
   defp fetch_node(nodes, declared, id) do
     cond do
       Map.has_key?(nodes, id) -> {:ok, nodes[id]}
-      # An invalid node is reported once, as a node error.
       MapSet.member?(declared, id) -> :skip
       true -> {:error, "edge refers to unknown node #{inspect(id)}"}
     end
@@ -381,7 +379,6 @@ defmodule AudioFlow.Graph do
       else: reach(Map.get(targets, id, []) ++ rest, targets, MapSet.put(reached, id))
   end
 
-  # Depth-first search. A node on the current path that is seen again closes a cycle.
   defp cycles(ids, targets) do
     {_, errors} =
       Enum.reduce(Enum.sort(ids), {MapSet.new(), []}, fn id, {done, errors} ->

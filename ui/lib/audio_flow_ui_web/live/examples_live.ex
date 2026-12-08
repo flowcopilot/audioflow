@@ -65,7 +65,9 @@ defmodule AudioFlowUIWeb.ExamplesLive do
     ~H"""
     <main class="mx-auto flex max-w-3xl flex-col gap-6 p-8">
       <.link navigate="/">Graphs</.link>
-      <h1 class="text-xl font-semibold">Runnable examples</h1>
+      <h1 class="flex items-center gap-2.5 text-xl font-bold">
+        <AudioFlowUIWeb.Layouts.logo /> Runnable examples
+      </h1>
       <p>
         Synthetic checks use real sessions with deterministic adapters. They do not verify native models, providers or devices.
       </p>
@@ -116,7 +118,7 @@ defmodule AudioFlowUIWeb.ExamplesLive do
         <h2>Speech-to-speech and standalone transports</h2>
         <p>OpenAI Realtime and Gemini Live emit transcript, text and audio together.
           Use the dedicated Session example or chat app; these are not single-output graph nodes.</p>
-        <a href="https://github.com/flowcopilot/audioflow/blob/main/docs/providers.md">Speech-to-speech Session setup</a>
+        <a href="https://flowcopilot.github.io/audioflow/docs/features/providers/">Speech-to-speech Session setup</a>
         <a href="https://github.com/flowcopilot/audioflow/tree/main/examples/chat">Chat app</a>
         <a href="https://github.com/flowcopilot/audioflow/tree/main/examples/rtvi-client">Official Pipecat SDK RTVI client (typed input/audio output)</a>
         <a href="https://github.com/flowcopilot/audioflow/blob/main/examples/telephony-loopback.exs">Telephony loopback</a>

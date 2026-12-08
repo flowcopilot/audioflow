@@ -61,12 +61,12 @@ defmodule AudioFlow.Graph.Conversation do
   end
 
   @doc "During a turn, transitions commit only if that turn succeeds; otherwise immediately."
-  def event(session, event), do: GenServer.call(session, {:conversation_event, event})
+  def event(session, event), do: AudioFlow.Session.conversation_event(session, event)
 
   @doc "Stages a transition for a specific turn. An inactive turn returns `{:error, :stale_turn}`."
-  def event(session, turn, event), do: GenServer.call(session, {:conversation_event, turn, event})
+  def event(session, turn, event), do: AudioFlow.Session.conversation_event(session, turn, event)
 
-  def state(session), do: GenServer.call(session, :conversation_state)
+  def state(session), do: AudioFlow.Session.conversation_state(session)
 
   @doc """
   A tool that stages an explicit handoff. It uses the turn from the tool context

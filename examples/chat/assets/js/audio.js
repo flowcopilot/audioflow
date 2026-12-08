@@ -7,7 +7,7 @@
 const INPUT_RATE = 16_000;
 const MAX_SECONDS = 30;
 
-const CAPTURE_WORKLET = `
+export const CAPTURE_WORKLET = `
 registerProcessor("capture", class extends AudioWorkletProcessor {
   process(inputs) {
     const channel = inputs[0]?.[0];
@@ -30,7 +30,7 @@ for (const type of ["pointerdown", "keydown"]) {
   document.addEventListener(type, () => playbackContext(), { capture: true });
 }
 
-const toBase64 = (bytes) => {
+export const toBase64 = (bytes) => {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 0x8000) {
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -38,7 +38,7 @@ const toBase64 = (bytes) => {
   return btoa(binary);
 };
 
-const fromBase64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+export const fromBase64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 
 // Box-filter downsampling is enough for speech recognition input.
 const toPcm16 = (chunks, rate, targetRate = INPUT_RATE) => {
@@ -83,7 +83,6 @@ export const Recorder = {
     window.dispatchEvent(new CustomEvent("chat:flush"));
 
     try {
-      // Load the worklet while the browser opens the microphone.
       const context = new AudioContext();
       this.targetRate = Number(this.el.dataset.rate || INPUT_RATE);
       if (context.sampleRate < this.targetRate) { await context.close(); throw new Error("Capture sample rate is below required PCM rate"); }
@@ -111,7 +110,6 @@ export const Recorder = {
     }
   },
 
-  // Conversion is deterministic per sample, so earlier samples do not change.
   send(event) {
     const capture = this.capture;
     if (!capture) return;
@@ -199,7 +197,6 @@ export const Player = {
 
     this.handleEvent("output_control", (command) => {
       const epoch = this.epoch;
-      // Serialize actual Web Audio operations. A resume never overtakes suspend.
       this.commands = this.commands.then(async () => {
         if (epoch !== this.epoch || command.token !== this.token) return;
         try {

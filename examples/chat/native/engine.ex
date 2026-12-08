@@ -78,11 +78,10 @@ defmodule Chat.LocalEngine do
 
   @impl true
   def init(nil) do
-    selection = %{
-      stt: System.get_env("CHAT_STT", "whisper-small"),
-      llm: System.get_env("CHAT_LLM", "qwen3-1.7b"),
-      voice: System.get_env("CHAT_VOICE", "af_heart")
-    }
+    selection =
+      Map.new(Catalog.defaults(), fn {stage, id} ->
+        {stage, System.get_env("CHAT_" <> String.upcase(to_string(stage)), id)}
+      end)
 
     Enum.each(selection, fn {stage, id} -> Catalog.fetch!(stage, id) end)
 
@@ -256,7 +255,6 @@ defmodule Chat.LocalEngine do
     {:adapter_error, _module, reason} -> {:error, reason}
   end
 
-  # Streams sentence chunks, so speech starts after the first sentence.
   defp generate(tokenizer, weights, input, emit) do
     key = make_ref()
     Process.put(key, "")

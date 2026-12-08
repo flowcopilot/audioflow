@@ -3,15 +3,16 @@ defmodule AudioFlow.RTVI.WebSocket do
   RTVI 2.x control-message subset over WebSock: client-ready, send-text,
   llm-raw-text, bot-tts-audio, bot-interrupted, and errors. This endpoint is
   for custom transports; it does not implement Daily/LiveKit signaling or
-  Pipecat's protobuf WebSocket media framing. See `docs/transports.md`.
+  Pipecat's protobuf WebSocket media framing. See
+  https://flowcopilot.github.io/audioflow/docs/features/transports/.
   """
   @behaviour WebSock
-  alias AudioFlow.WebSocket, as: PCM
+  alias AudioFlow.Transport.Connection
 
   @impl true
   def init(options) do
-    case PCM.init(options) do
-      {:push, _ready, pcm} -> {:ok, %{pcm: pcm, ready: false, rate: nil}}
+    case Connection.init(options) do
+      {:events, _ready, pcm} -> {:ok, %{pcm: pcm, ready: false, rate: nil}}
       other -> other
     end
   end
@@ -62,7 +63,7 @@ defmodule AudioFlow.RTVI.WebSocket do
          Map.get(options, "audio_response", true) == true and
          Map.keys(options) -- ["run_immediately", "audio_response"] == [] do
       # RTVI run_immediately interrupts the current response before submitting.
-      case PCM.handle_in({JSON.encode!(%{type: "cancel"}), opcode: :text}, state.pcm)
+      case Connection.command(:cancel, state.pcm)
            |> translate(state, id) do
         {:ok, state} -> submit(content, id, state, [])
         {:push, frames, state} -> submit(content, id, state, frames)
@@ -77,10 +78,7 @@ defmodule AudioFlow.RTVI.WebSocket do
 
   defp submit(content, id, state, frames) do
     case translate(
-           PCM.handle_in(
-             {JSON.encode!(%{type: "text", text: content}), opcode: :text},
-             state.pcm
-           ),
+           Connection.command({:text, content}, state.pcm),
            state,
            id
          ) do
@@ -90,29 +88,29 @@ defmodule AudioFlow.RTVI.WebSocket do
   end
 
   @impl true
-  def handle_info(message, state), do: translate(PCM.handle_info(message, state.pcm), state)
-  @impl true
-  def terminate(reason, state), do: PCM.terminate(reason, state.pcm)
+  def handle_info(message, state),
+    do: translate(Connection.handle_info(message, state.pcm), state)
 
-  defp translate(reply, state, id \\ nil)
+  @impl true
+  def terminate(reason, state), do: Connection.terminate(reason, state.pcm)
+
+  defp translate(result, state, id \\ nil)
 
   defp translate({:ok, pcm}, state, _id), do: {:ok, %{state | pcm: pcm}}
 
   defp translate({:stop, reason, close, pcm}, state, _id),
     do: {:stop, reason, close, %{state | pcm: pcm}}
 
-  defp translate({:push, frames, pcm}, state, id) do
-    {frames, state} =
-      Enum.reduce(frames, {[], %{state | pcm: pcm}}, fn frame, {frames, state} ->
-        {new, state} = outgoing(frame, state, id)
-        {frames ++ new, state}
-      end)
+  # The producer already has the rejection and the failed turn reports it.
+  defp translate({:output_rejected, _reason, pcm}, state, _id), do: {:ok, %{state | pcm: pcm}}
 
+  defp translate({:events, frames, pcm}, state, id) do
+    {frames, state} = Connection.collect(frames, %{state | pcm: pcm}, &outgoing(&1, &2, id))
     reply(frames, state)
   end
 
   # Keep custom media events below the SDK transport's 64 KB message bound.
-  defp outgoing({:binary, data}, state, _id) do
+  defp outgoing({:audio, data}, state, _id) do
     frames =
       for chunk <- audio_chunks(data),
           do:
@@ -125,21 +123,21 @@ defmodule AudioFlow.RTVI.WebSocket do
     {frames, state}
   end
 
-  defp outgoing({:text, data}, state, id) do
-    case JSON.decode!(data) do
-      %{"type" => "output_format", "sample_rate" => rate} ->
+  defp outgoing({:event, message}, state, id) do
+    case message do
+      %{type: :output_format, sample_rate: rate} ->
         {[], %{state | rate: rate}}
 
-      %{"type" => "text", "text" => text} ->
+      %{type: :text, text: text} ->
         {[json("llm-raw-text", %{text: text})], state}
 
-      %{"type" => "flush"} ->
+      %{type: :flush} ->
         {[json("bot-interrupted", nil)], state}
 
-      %{"type" => "error", "reason" => reason} when is_binary(id) ->
+      %{type: :error, reason: reason} when is_binary(id) ->
         {[json("error-response", %{error: reason}, id)], state}
 
-      %{"type" => "error", "reason" => reason} ->
+      %{type: :error, reason: reason} ->
         {[json("error", %{error: reason, fatal: false})], state}
 
       _ ->

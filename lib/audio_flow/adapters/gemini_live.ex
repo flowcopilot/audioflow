@@ -2,12 +2,25 @@ defmodule AudioFlow.Adapters.GeminiLive do
   @moduledoc """
   One committed audio turn over Gemini Live v1beta WebSocket.
   Direct callers receive transcript/text deltas and Audio tuples, like OpenAIRealtime.
-  Use directly or in Session `:speech_to_speech`; see docs/providers.md.
+  Use directly or in Session `:speech_to_speech`; see
+  https://flowcopilot.github.io/audioflow/docs/features/providers/.
   """
   @behaviour AudioFlow.Adapter
+  alias AudioFlow.Adapters.Options
   alias AudioFlow.Adapters.Providers.Socket
 
+  @impl true
+  def validate_options(options) do
+    Options.string!(options, :model)
+    Options.api_key!(options)
+    Options.optional_string!(options, :endpoint)
+    Options.text!(options, :instructions)
+    Socket.validate_options!(options)
+  end
+
+  @impl true
   def run(audio, options, emit) do
+    :ok = validate_options(options)
     Socket.audio!(audio, 16_000)
 
     setup = %{

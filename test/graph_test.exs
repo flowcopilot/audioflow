@@ -181,7 +181,7 @@ defmodule AudioFlow.GraphTest do
   end
 
   test "LLM graph options require a configured profile and report errors before compiling" do
-    graph = update_node(voice(), "llm", &%{&1 | "type" => "llm.chat_http"})
+    graph = update_node(voice(), "llm", &%{&1 | "type" => "llm.req_llm"})
     graph = update_node(graph, "llm", &Map.put(&1, "options", %{"profile" => 1}))
     assert errors(graph) == [~s(node "llm": option profile must be a string)]
 
