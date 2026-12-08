@@ -7,6 +7,11 @@ defmodule AudioFlow.Phonemizers.ESpeak do
   Speech inference runs in Nx; espeak-ng only converts text to phonemes.
   """
   @behaviour AudioFlow.Phonemizer
+  alias AudioFlow.OSProcess
+
+  @max_parts 64
+  @deadline_ms 5_000
+  @max_output_bytes 65_536
 
   @impl true
   def phonemize(text, options \\ []) when is_binary(text) do
@@ -17,39 +22,76 @@ defmodule AudioFlow.Phonemizers.ESpeak do
       language not in ["en-us", "en-gb"] -> {:error, :unsupported_language}
       executable == nil -> {:error, :espeak_not_found}
       byte_size(text) > 16_384 -> {:error, :text_too_large}
-      not String.valid?(text) -> {:error, :invalid_text}
+      not String.valid?(text) or :binary.match(text, <<0>>) != :nomatch -> {:error, :invalid_text}
       true -> convert(text, executable, language)
     end
   end
 
   defp convert(text, executable, language) do
+    executable = System.find_executable(executable) || Path.expand(executable)
     text = text |> String.replace(["’", "‘"], "'") |> String.replace(["“", "”"], "\"")
-    parts = Regex.split(~r/([,.;:!?…—]+)/u, text, include_captures: true, trim: true)
 
-    Enum.reduce_while(parts, {:ok, []}, fn part, {:ok, output} ->
-      convert_part(part, output, executable, language)
-    end)
-    |> case do
-      {:ok, parts} ->
-        phonemes = parts |> Enum.reverse() |> Enum.join(" ") |> String.trim()
-        {:ok, Regex.replace(~r/\s+([,.;:!?…—])/u, phonemes, "\\1")}
+    parts =
+      Regex.split(~r/([,.;:!?…—]+)/u, text, include_captures: true, trim: true)
+      |> Enum.reject(&(String.trim(&1) == ""))
 
-      error ->
-        error
+    if length(parts) <= @max_parts do
+      convert_parts(parts, executable, language, OSProcess.now() + @deadline_ms)
+    else
+      {:error, :too_many_text_parts}
     end
   rescue
-    error in ErlangError -> {:error, {:espeak_start, Exception.message(error)}}
+    error in [ArgumentError, ErlangError] -> {:error, {:espeak_start, Exception.message(error)}}
   end
 
-  defp convert_part(part, output, executable, language) do
-    if Regex.match?(~r/^[,.;:!?…—]+$/u, part) do
-      {:cont, {:ok, [part | output]}}
-    else
-      # Arguments go directly to the executable. Text never goes through a shell.
-      case System.cmd(executable, ["-q", "--ipa", "-v", language, "--", part]) do
-        {ipa, 0} -> {:cont, {:ok, [normalize(ipa, language) | output]}}
-        {_output, status} -> {:halt, {:error, {:espeak_exit, status}}}
-      end
+  defp convert_parts(parts, executable, language, deadline) do
+    result =
+      Enum.reduce_while(parts, {:ok, []}, fn part, {:ok, output} ->
+        case convert_part(part, executable, language, deadline) do
+          {:ok, ipa} -> {:cont, {:ok, [ipa | output]}}
+          error -> {:halt, error}
+        end
+      end)
+
+    with {:ok, output} <- result do
+      phonemes = output |> Enum.reverse() |> Enum.join(" ") |> String.trim()
+      {:ok, Regex.replace(~r/\s+([,.;:!?…—])/u, phonemes, "\\1")}
+    end
+  end
+
+  defp convert_part(part, executable, language, deadline) do
+    cond do
+      OSProcess.remaining(deadline) == 0 ->
+        {:error, :espeak_timeout}
+
+      Regex.match?(~r/^[,.;:!?…—]+$/u, part) ->
+        {:ok, part}
+
+      true ->
+        port = OSProcess.open(executable, ["-q", "--ipa", "-v", language, "--", part])
+
+        with {:ok, ipa} <- collect(port, deadline, [], 0), do: {:ok, normalize(ipa, language)}
+    end
+  end
+
+  defp collect(port, deadline, data, size) do
+    receive do
+      {^port, {:data, bytes}} when size + byte_size(bytes) <= @max_output_bytes ->
+        collect(port, deadline, [bytes | data], size + byte_size(bytes))
+
+      {^port, {:data, _}} ->
+        OSProcess.stop(port)
+        {:error, :espeak_output_limit}
+
+      {^port, {:exit_status, 0}} ->
+        {:ok, data |> Enum.reverse() |> IO.iodata_to_binary()}
+
+      {^port, {:exit_status, status}} ->
+        {:error, {:espeak_exit, status}}
+    after
+      OSProcess.remaining(deadline) ->
+        OSProcess.stop(port)
+        {:error, :espeak_timeout}
     end
   end
 
