@@ -8,7 +8,7 @@ on:
       - 'site/**'
       - '.github/workflows/pages.yml'
   push:
-    branches: [main, feat/parallel-issue-integration]
+    branches: [main]
     paths-ignore: *docs-only
 
 permissions:
@@ -38,7 +38,9 @@ jobs:
         with:
           node-version: 24
       - run: mix deps.get
-      - run: mix test test examples/avatar/server_test.exs
+      - run: mix format --check-formatted
+      - run: mix typecheck
+      - run: mix test --warnings-as-errors test examples/avatar/server_test.exs
       - run: mix run examples/telephony-loopback.exs
       - run: npm --prefix examples/rtvi-client ci
       - run: npm --prefix examples/rtvi-client test
@@ -48,6 +50,59 @@ jobs:
       - run: npm --prefix examples/avatar test
       - run: npm --prefix examples/avatar run typecheck
       - run: npm --prefix examples/avatar run build
+
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: '29.1.2'
+          elixir-version: '1.20.4'
+      - run: mix deps.get
+      - run: mix credo --strict
+      - run: mix dialyzer
+      - run: mix deps.audit
+      - run: >-
+          docker run --rm --volume "$PWD:/repo:ro"
+          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb
+          dir --redact /repo
+
+  profiles:
+    name: Optional profile (${{ matrix.profile }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: media
+            media: '1'
+          - profile: ml
+            ml: '1'
+          - profile: webrtc
+            webrtc: '1'
+    env:
+      AUDIOFLOW_MEDIA: ${{ matrix.media }}
+      AUDIOFLOW_ML: ${{ matrix.ml }}
+      AUDIOFLOW_WEBRTC: ${{ matrix.webrtc }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: '29.1.2'
+          elixir-version: '1.20.4'
+      - if: matrix.profile == 'media'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg portaudio19-dev
+      - if: matrix.profile == 'webrtc'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev
+      - run: mix deps.get
+      - run: mix test --warnings-as-errors
 
   apps:
     runs-on: ubuntu-latest
@@ -71,7 +126,8 @@ jobs:
         with:
           node-version: 24
       - run: mix deps.get
-      - run: mix test
+      - run: mix format --check-formatted
+      - run: mix test --warnings-as-errors
       - if: matrix.app == 'examples/chat'
         run: node --test assets/test/audio.test.js
       - run: npm --prefix assets ci

@@ -20,6 +20,7 @@ defmodule AudioFlow.MixProject do
 
   defp aliases do
     [
+      test: "test --warnings-as-errors",
       typecheck: [
         "compile --force --warnings-as-errors",
         "test --warnings-as-errors --dry-run"

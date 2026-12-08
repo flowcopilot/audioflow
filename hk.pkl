@@ -36,6 +36,14 @@ steps = new Mapping<String, Step | Group> {
   ["mix-format"] = (Builtins.mix_fmt) {
     exclude = List("deps/**/*", "ui/**", "examples/chat/**")
   }
+  ["ui-format"] {
+    glob = List("ui/**/*.ex", "ui/**/*.exs")
+    check = "cd ui && mix format --check-formatted"
+  }
+  ["chat-format"] {
+    glob = List("examples/chat/**/*.ex", "examples/chat/**/*.exs")
+    check = "cd examples/chat && CHAT_PROFILE=demo mix format --check-formatted"
+  }
 
   // ── tier 4: whole-repo hygiene ──
   // validation/ holds reports written by scripts/comparison_report.py.
