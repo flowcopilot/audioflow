@@ -9,8 +9,7 @@ defmodule AudioFlow.Graph do
           %{"id" => "mic", "type" => "input.audio"},
           %{"id" => "stt", "type" => "demo.stt"},
           %{"id" => "llm", "type" => "llm.chat_http",
-            "options" => %{"endpoint" => "http://localhost:8080/v1/chat/completions",
-                           "model" => "qwen3"}},
+            "options" => %{"profile" => "local-chat"}},
           %{"id" => "tts", "type" => "demo.tts"}
         ],
         "edges" => [
@@ -130,7 +129,7 @@ defmodule AudioFlow.Graph do
         step = %{
           id: id,
           type: node.type,
-          adapter: if(node.spec.input, do: node.module.adapter(node.type, node.options)),
+          adapter: node.adapter,
           input_mode: node.spec.input_mode,
           event: node.spec.event,
           history: history? and node.spec.history,
@@ -217,13 +216,31 @@ defmodule AudioFlow.Graph do
   defp resolve_node(%{"id" => id, "type" => type} = node, catalog)
        when is_binary(id) and id != "" and is_binary(type) do
     with {:ok, {module, spec}} <- fetch_type(catalog, id, type),
-         {:ok, options} <- resolve_options(id, spec.options, Map.get(node, "options") || %{}) do
-      {:ok, %{id: id, type: type, module: module, spec: spec, options: options}}
+         {:ok, options} <- resolve_options(id, spec.options, Map.get(node, "options", %{})),
+         {:ok, adapter} <- resolve_adapter(id, type, module, spec.input, options) do
+      {:ok, %{id: id, type: type, adapter: adapter, spec: spec}}
     end
   end
 
   defp resolve_node(node, _),
     do: {:error, ["each node needs a string id and type, got #{inspect(node)}"]}
+
+  defp resolve_adapter(_id, _type, _module, nil, _options), do: {:ok, nil}
+
+  defp resolve_adapter(id, type, module, _input, options) do
+    case module.adapter(type, options) do
+      {adapter, opts} when is_atom(adapter) and adapter != :error and is_list(opts) ->
+        if Keyword.keyword?(opts),
+          do: {:ok, {adapter, opts}},
+          else: {:error, ["node #{inspect(id)}: invalid adapter configuration"]}
+
+      {:error, message} when is_binary(message) ->
+        {:error, ["node #{inspect(id)}: #{message}"]}
+
+      _ ->
+        {:error, ["node #{inspect(id)}: invalid adapter configuration"]}
+    end
+  end
 
   defp fetch_type(catalog, id, type) do
     case Map.fetch(catalog, type) do

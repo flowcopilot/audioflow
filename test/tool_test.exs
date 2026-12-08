@@ -11,6 +11,7 @@ defmodule AudioFlow.ToolTest do
              ~s({"b":["c"]})
 
     assert error(Tool.call(tool.(fn _ -> {:error, :down} end), %{})) == ":down"
+    assert error(Tool.call(tool.(fn _ -> {:error, <<255>>} end), %{})) == "invalid error text"
     assert error(Tool.call(tool.(fn _ -> raise "boom" end), %{})) == "boom"
     assert error(Tool.call(tool.(fn _ -> :ok end), %{})) =~ "invalid tool result"
 

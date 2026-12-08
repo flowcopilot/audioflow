@@ -77,6 +77,9 @@ defmodule AudioFlow.Graph.Runner do
 
   defp deliver(run, source, id, value) do
     case run.plan.steps[id] do
+      %{input_mode: :stream, event: :audio} = step when is_binary(value) ->
+        if String.trim(value) != "", do: run_step(run, step, value)
+
       %{input_mode: :stream} = step ->
         run_step(run, step, value)
 
@@ -194,7 +197,10 @@ defmodule AudioFlow.Graph.Runner do
 
   defp audio_nodes(plan, active) do
     Enum.filter(active, fn node ->
-      plan.steps[node].adapter != nil and plan.steps[node].event == :audio
+      match?(
+        %{adapter: adapter, event: :audio, targets: []} when adapter != nil,
+        plan.steps[node]
+      )
     end)
   end
 

@@ -88,12 +88,18 @@ defmodule AudioFlow.ConversationTest do
   test "a staged handoff is discarded when its turn is cancelled" do
     session = start()
     {:ok, ref} = AudioFlow.submit(session, %AudioFlow.Text{data: "wait"})
-    assert :ok = Conversation.event(session, {:intent, "billing"})
+    tool = Conversation.tool(session, "billing", {:intent, "billing"})
+    assert %{"handoff" => "billing"} = tool |> AudioFlow.Tool.call(%{}) |> JSON.decode!()
     assert {:ok, "triage"} = Conversation.state(session)
     assert :ok = AudioFlow.cancel(session)
     assert_receive {AudioFlow, ^session, ^ref, {:cancelled, _}}
+    assert %{"error" => ":stale_turn"} = tool |> AudioFlow.Tool.call(%{}) |> JSON.decode!()
     assert {:ok, "triage"} = Conversation.state(session)
-    turn(session, "again", "triage:1")
+
+    {:ok, next} = AudioFlow.submit(session, %AudioFlow.Text{data: "wait"})
+    assert %{"error" => ":stale_turn"} = tool |> AudioFlow.Tool.call(%{}) |> JSON.decode!()
+    assert :ok = AudioFlow.cancel(session)
+    assert_receive {AudioFlow, ^session, ^next, {:cancelled, _}}
   end
 
   test "each state retains DAG validation" do

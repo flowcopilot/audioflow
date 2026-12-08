@@ -180,22 +180,24 @@ defmodule AudioFlow.GraphTest do
     assert [{:text, "messages=3", "llm"}, _] = events(session, %Text{data: "b"})
   end
 
-  test "node options are checked, and defaults and secrets reach the adapter" do
-    options = %{"endpoint" => "http://localhost:1/v1/chat/completions", "model" => 1}
+  test "LLM graph options require a configured profile and report errors before compiling" do
     graph = update_node(voice(), "llm", &%{&1 | "type" => "llm.chat_http"})
-    graph = update_node(graph, "llm", &Map.put(&1, "options", options))
-    assert errors(graph) == [~s(node "llm": option model must be a string)]
+    graph = update_node(graph, "llm", &Map.put(&1, "options", %{"profile" => 1}))
+    assert errors(graph) == [~s(node "llm": option profile must be a string)]
 
-    options = %{options | "model" => "qwen3"} |> Map.put("api_key_env", "KEY")
-    graph = update_node(graph, "llm", &Map.put(&1, "options", options))
-    assert {:ok, session} = Graph.session_options(graph, Graph.catalog())
-    assert {AudioFlow.Adapters.ChatHTTP, adapter} = session[:graph].steps["llm"].adapter
-    assert adapter[:timeout_ms] == 30_000
-    assert is_function(adapter[:api_key], 0)
-    assert session[:timeout_ms] == 5_000
+    graph = update_node(graph, "llm", &put_in(&1, ["options", "profile"], "unknown-profile"))
+    messages = [~s(node "llm": unknown LLM profile "unknown-profile")]
+    assert errors(graph) == messages
+    assert {:error, ^messages} = Graph.session_options(graph, Graph.catalog())
+  end
 
-    graph = update_node(graph, "llm", &put_in(&1, ["options", "token"], "x"))
-    assert errors(graph) == [~s(node "llm": unknown option "token")]
+  test "option forms distinguish positive integers and reject invalid booleans" do
+    alias AudioFlow.Graph.OptionSchema
+
+    assert {:ok, 42} = OptionSchema.cast(%{"type" => "positive"}, "42")
+    assert {:error, _} = OptionSchema.cast(%{"type" => "positive"}, "0")
+    assert {:ok, false} = OptionSchema.cast(%{type: :boolean}, "false")
+    assert {:error, _} = OptionSchema.cast(%{type: :boolean}, "yes")
   end
 
   test "node and edge errors are all reported" do
@@ -288,25 +290,5 @@ defmodule AudioFlow.GraphTest do
     assert_raise ArgumentError, ~r/history node needs a joined text input/, fn ->
       Graph.catalog([BadNodes])
     end
-  end
-
-  test "resampling keeps the duration and interpolates between samples" do
-    pcm = for sample <- [0, 300, 600, 900], into: <<>>, do: <<sample::little-signed-16>>
-    audio = %Audio{data: pcm, sample_rate: 8_000}
-
-    assert %Audio{data: data, sample_rate: 16_000} = Graph.Nodes.Audio.resample(audio, 16_000)
-
-    assert for(<<sample::little-signed-16 <- data>>, do: sample) == [
-             0,
-             150,
-             300,
-             450,
-             600,
-             750,
-             900,
-             900
-           ]
-
-    assert Graph.Nodes.Audio.resample(audio, 8_000) == audio
   end
 end

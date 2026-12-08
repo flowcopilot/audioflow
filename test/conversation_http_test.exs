@@ -70,25 +70,38 @@ defmodule AudioFlow.ConversationHTTPTest do
       start_supervised!(child)
       on_exit(fn -> :gen_tcp.close(listener) end)
 
+      config =
+        case @adapter do
+          :req_llm ->
+            [
+              base_url: String.replace_suffix(endpoint, "/chat/completions", ""),
+              model: %{provider: :openai, id: "fixture"},
+              api_key_env: "AUDIOFLOW_HANDOFF_TEST_KEY"
+            ]
+
+          :chat_http ->
+            [endpoint: endpoint, model: "fixture", api_key_env: "AUDIOFLOW_HANDOFF_TEST_KEY"]
+        end
+
+      previous_llm_profiles = Application.get_env(:audio_flow, :llm_profiles)
+      Application.put_env(:audio_flow, :llm_profiles, %{"fixture" => config})
+
+      on_exit(fn ->
+        if previous_llm_profiles,
+          do: Application.put_env(:audio_flow, :llm_profiles, previous_llm_profiles),
+          else: Application.delete_env(:audio_flow, :llm_profiles)
+      end)
+
       graph = fn name, profile ->
+        prompt = if @adapter == :req_llm, do: :system_prompt, else: :system
+
         %{
           nodes: [
             %{id: "in", type: "input.text"},
             %{
               id: "llm",
               type: "llm.#{@adapter}",
-              options:
-                if @adapter == :req_llm do
-                  %{
-                    base_url: String.replace_suffix(endpoint, "/chat/completions", ""),
-                    model: "openai:fixture",
-                    api_key_env: "AUDIOFLOW_HANDOFF_TEST_KEY",
-                    system_prompt: name,
-                    tools_profile: profile
-                  }
-                else
-                  %{endpoint: endpoint, model: "fixture", system: name, tools_profile: profile}
-                end
+              options: %{prompt => name, profile: "fixture", tools_profile: profile}
             }
           ],
           edges: [%{from: "in", to: "llm"}],
@@ -103,12 +116,14 @@ defmodule AudioFlow.ConversationHTTPTest do
           %{{"a", {:intent, "billing"}} => "b"}
         )
 
+      System.put_env("AUDIOFLOW_HANDOFF_TEST_KEY", "rotated")
       {:ok, session} = Conversation.start_session(flow)
       on_exit(fn -> if Process.alive?(session), do: AudioFlow.stop_session(session) end)
       {:ok, turn} = AudioFlow.submit(session, %AudioFlow.Text{data: "invoice"})
       assert_receive {AudioFlow, ^session, ^turn, {:done, _}}, 10_000
       assert {:ok, "b"} = Conversation.state(session)
       assert_receive {:http_request, _, first}
+      assert first.headers["authorization"] == "Bearer rotated"
       assert hd(first.body["messages"])["content"] == "Triage"
       assert [%{"function" => %{"name" => "handoff"}}] = first.body["tools"]
       assert_receive {:http_request, _, tool_result}

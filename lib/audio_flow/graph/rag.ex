@@ -18,17 +18,29 @@ defmodule AudioFlow.Graph.Nodes.RAG do
             description: "Configured retrieval profile."
           },
           %{name: :limit, type: :integer, default: 5},
-          %{name: :max_bytes, type: :integer, default: 32_768}
+          %{name: :max_bytes, type: :positive, default: 32_768}
         ]
       }
     ]
   end
 
   def adapter("rag.retrieve", options) do
-    profiles = Application.get_env(:audio_flow, :retrieval_profiles, %{})
-    config = Map.fetch!(profiles, options.profile)
+    name = options.profile
 
-    {AudioFlow.RAG.Retrieve,
-     Keyword.merge(config, limit: options.limit, max_bytes: options.max_bytes)}
+    case Application.get_env(:audio_flow, :retrieval_profiles, %{}) do
+      %{^name => config} when options.limit in 1..100 ->
+        if Keyword.keyword?(config) do
+          {AudioFlow.RAG.Retrieve,
+           Keyword.merge(config, limit: options.limit, max_bytes: options.max_bytes)}
+        else
+          {:error, "invalid retrieval profile #{inspect(name)}"}
+        end
+
+      %{^name => _} ->
+        {:error, "retrieval limit must be between 1 and 100"}
+
+      _ ->
+        {:error, "unknown retrieval profile #{inspect(name)}"}
+    end
   end
 end

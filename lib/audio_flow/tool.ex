@@ -8,8 +8,9 @@ defmodule AudioFlow.Tool do
     * `:description` - text for the model.
     * `:parameters` - JSON Schema object for the arguments. Defaults to an
       empty object.
-    * `:run` - a one-argument function. It receives the decoded argument map
-      with string keys and returns `{:ok, result}` or `{:error, reason}`.
+    * `:run` - a function that receives the decoded argument map with string
+      keys and returns `{:ok, result}` or `{:error, reason}`. A two-argument
+      function also receives the tool context.
 
   A Jido action gets its name, description, and parameter schema from the
   action. It runs with `Jido.Exec.run/4` in the calling process, without Jido
@@ -53,12 +54,14 @@ defmodule AudioFlow.Tool do
     end)
   end
 
-  def new(%{name: name, run: run} = tool) when is_function(run, 1) do
+  def new(%{name: name, run: run} = tool) when is_function(run, 1) or is_function(run, 2) do
+    run = if is_function(run, 1), do: fn arguments, _context -> run.(arguments) end, else: run
+
     build(
       name,
       Map.get(tool, :description, ""),
       Map.get(tool, :parameters, %{"type" => "object", "properties" => %{}}),
-      fn arguments, _context -> run.(arguments) end
+      run
     )
   end
 
@@ -145,6 +148,12 @@ defmodule AudioFlow.Tool do
   end
 
   defp error(reason) when is_exception(reason), do: error(Exception.message(reason))
-  defp error(reason) when is_binary(reason), do: JSON.encode!(%{"error" => reason})
+
+  defp error(reason) when is_binary(reason),
+    do:
+      JSON.encode!(%{
+        "error" => if(String.valid?(reason), do: reason, else: "invalid error text")
+      })
+
   defp error(reason), do: error(inspect(reason, limit: 20))
 end

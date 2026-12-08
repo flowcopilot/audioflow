@@ -65,106 +65,102 @@ defmodule AudioFlow.Graph.Nodes.ChatHTTP do
 
   @impl true
   def nodes do
-    [
+    for {type, title, prompt} <- [
+          {"llm.chat_http", "Chat completions LLM (deprecated)", :system},
+          {"llm.req_llm", "ReqLLM", :system_prompt}
+        ] do
       %{
-        type: "llm.chat_http",
-        title: "Chat completions LLM (deprecated)",
-        description: "A compatible local server or cloud endpoint.",
+        type: type,
+        title: title,
+        description: "HTTP inference through a server-configured LLM profile.",
         input: :text,
         output: :text,
         history: true,
         options: [
-          %{name: :endpoint, type: :string, required: true, description: "Chat-completions URL."},
-          %{name: :model, type: :string, required: true, description: "Model name."},
-          %{name: :system, type: :string, description: "System instruction."},
-          %{
-            name: :tools_profile,
-            type: :string,
-            description: "Trusted chat tool profile in application configuration."
-          },
-          %{
-            name: :api_key_env,
-            type: :string,
-            description: "Name of the environment variable with the API key."
-          },
-          %{name: :timeout_ms, type: :integer, default: 30_000, description: "Request deadline."}
+          %{name: :profile, type: :string, required: true, description: "Server LLM profile."},
+          %{name: prompt, type: :string, description: "System instruction."},
+          %{name: :tools_profile, type: :string, description: "Trusted chat tool profile."},
+          %{name: :timeout_ms, type: :positive, default: 30_000, description: "Request deadline."}
         ]
       }
-    ] ++
-      [
-        %{
-          type: "llm.req_llm",
-          title: "ReqLLM",
-          description: "HTTP LLM inference using ReqLLM models and options.",
-          input: :text,
-          output: :text,
-          history: true,
-          options: [
-            %{
-              name: :model,
-              type: :string,
-              required: true,
-              description: "ReqLLM provider:model specification."
-            },
-            %{
-              name: :base_url,
-              type: :string,
-              description: "Provider base URL, for example http://localhost:8080/v1."
-            },
-            %{name: :system_prompt, type: :string, description: "System instruction."},
-            %{name: :api_key_env, type: :string, description: "API key environment variable."},
-            %{name: :tools_profile, type: :string, description: "Trusted Jido tool profile."},
-            %{
-              name: :timeout_ms,
-              type: :integer,
-              default: 30_000,
-              description: "Request deadline."
-            }
-          ]
-        }
-      ]
-  end
-
-  def adapter("llm.req_llm", options) do
-    tools =
-      if profile = options[:tools_profile],
-        do: Map.fetch!(Application.get_env(:audio_flow, :chat_tool_profiles, %{}), profile),
-        else: []
-
-    key = if env = options[:api_key_env], do: System.get_env(env), else: nil
-    opts = [model: options.model, audio_flow: [tools: tools, timeout_ms: options.timeout_ms]]
-
-    opts =
-      Enum.reduce([:base_url, :system_prompt], opts, fn name, opts ->
-        if value = options[name], do: Keyword.put(opts, name, value), else: opts
-      end)
-
-    {AudioFlow.Adapters.ReqLLM, if(key, do: Keyword.put(opts, :api_key, key), else: opts)}
+    end
   end
 
   @impl true
-  def adapter("llm.chat_http", options) do
-    # The graph stores the variable name, never the key.
-    api_key = if env = options[:api_key_env], do: fn -> System.get_env(env) end
+  def adapter(type, options) do
+    with {:ok, config} <- profile(:llm_profiles, options.profile, "LLM profile"),
+         {:ok, tools} <- tools(options[:tools_profile]),
+         {:ok, opts} <- configured_options(type, config, options, tools) do
+      {module(type), credential(opts, config[:api_key_env])}
+    end
+  end
 
-    adapter_options =
-      [endpoint: options.endpoint, model: options.model, timeout_ms: options.timeout_ms] ++
-        if(options[:system], do: [system: options.system], else: []) ++
-        if(api_key, do: [api_key: api_key], else: [])
+  defp configured_options(type, config, options, tools) do
+    if Keyword.keyword?(config) and valid_profile?(type, config) do
+      {:ok, request_options(type, config, options, tools)}
+    else
+      {:error, "invalid LLM profile #{inspect(options.profile)}"}
+    end
+  end
 
-    tools =
-      if profile = options[:tools_profile],
-        do: Map.fetch!(Application.get_env(:audio_flow, :chat_tool_profiles, %{}), profile),
-        else: []
+  defp valid_profile?("llm.chat_http", config) do
+    nonempty?(config[:model]) and http_url?(config[:endpoint]) and valid_key?(config)
+  end
 
-    {AudioFlow.Adapters.ChatHTTP, Keyword.put(adapter_options, :tools, tools)}
+  defp valid_profile?("llm.req_llm", config) do
+    model = config[:model]
+    base_url = config[:base_url]
+
+    (nonempty?(model) or is_map(model)) and
+      (base_url == nil or http_url?(base_url)) and valid_key?(config)
+  end
+
+  defp nonempty?(value), do: is_binary(value) and value != ""
+  defp valid_key?(config), do: config[:api_key_env] == nil or nonempty?(config[:api_key_env])
+
+  defp credential(opts, nil), do: opts
+  defp credential(opts, key), do: Keyword.put(opts, :api_key, fn -> System.get_env(key) end)
+
+  defp http_url?(url) when is_binary(url) do
+    case URI.new(url) do
+      {:ok, %URI{scheme: scheme, host: host, userinfo: nil, fragment: nil}} ->
+        scheme in ["http", "https"] and is_binary(host) and host != ""
+
+      _ ->
+        false
+    end
+  end
+
+  defp http_url?(_), do: false
+
+  defp request_options("llm.chat_http", config, options, tools) do
+    Keyword.take(config, [:endpoint, :model]) ++
+      Map.to_list(Map.take(options, [:system, :timeout_ms])) ++ [tools: tools]
+  end
+
+  defp request_options("llm.req_llm", config, options, tools) do
+    Keyword.take(config, [:base_url, :model]) ++
+      Map.to_list(Map.take(options, [:system_prompt])) ++
+      [audio_flow: [tools: tools, timeout_ms: options.timeout_ms]]
+  end
+
+  defp module("llm.chat_http"), do: AudioFlow.Adapters.ChatHTTP
+  defp module("llm.req_llm"), do: AudioFlow.Adapters.ReqLLM
+
+  defp tools(nil), do: {:ok, []}
+  defp tools(name), do: profile(:chat_tool_profiles, name, "chat tool profile")
+
+  defp profile(key, name, label) do
+    case Application.get_env(:audio_flow, key, %{}) do
+      %{^name => value} -> {:ok, value}
+      _ -> {:error, "unknown #{label} #{inspect(name)}"}
+    end
   end
 end
 
 defmodule AudioFlow.Graph.Nodes.Audio do
   @moduledoc "Audio conversion nodes."
   @behaviour AudioFlow.Graph.Node
-  alias AudioFlow.Audio
 
   @rates [8_000, 16_000, 22_050, 24_000, 44_100, 48_000]
 
@@ -193,25 +189,6 @@ defmodule AudioFlow.Graph.Nodes.Audio do
   def adapter("audio.resample", %{sample_rate: rate}),
     do: {AudioFlow.Adapters.Function, [run: fn audio, emit -> emit.(resample(audio, rate)) end]}
 
-  @doc "Linear interpolation of mono signed 16-bit PCM."
-  def resample(%Audio{sample_rate: rate} = audio, rate), do: audio
-
-  def resample(%Audio{data: data, sample_rate: from}, to) do
-    samples = for <<sample::little-signed-16 <- data>>, do: sample
-    input = List.to_tuple(samples)
-    count = tuple_size(input)
-    length = if count == 0, do: 0, else: max(1, div(count * to, from))
-
-    pcm =
-      for index <- 0..(length - 1)//1, into: <<>> do
-        position = index * from / to
-        left = min(trunc(position), count - 1)
-        right = min(left + 1, count - 1)
-        weight = position - left
-        sample = round(elem(input, left) * (1 - weight) + elem(input, right) * weight)
-        <<sample::little-signed-16>>
-      end
-
-    %Audio{data: pcm, sample_rate: to}
-  end
+  @doc "Converts complete mono signed 16-bit PCM with the shared low-pass filter."
+  defdelegate resample(audio, rate), to: AudioFlow.Resampler, as: :convert
 end

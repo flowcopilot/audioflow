@@ -18,6 +18,27 @@ defmodule AudioFlow.GraphCheckpointTest do
       settings: %{history: true}
     }
 
+    graph =
+      if mode == :resampling do
+        %{
+          graph
+          | nodes: [
+              %{id: "mic", type: "input.audio"},
+              %{id: "resample", type: "audio.resample"},
+              %{id: "stt", type: "demo.stt"}
+              | tl(graph.nodes)
+            ],
+            edges: [
+              %{from: "mic", to: "resample"},
+              %{from: "resample", to: "stt"},
+              %{from: "stt", to: "llm"},
+              %{from: "llm", to: "tts"}
+            ]
+        }
+      else
+        graph
+      end
+
     {:ok, options} = Graph.session_options(graph, Graph.catalog())
     plan = options[:graph]
     owner = self()
@@ -30,6 +51,7 @@ defmodule AudioFlow.GraphCheckpointTest do
            send(owner, {:prompt, messages})
            emit.("Héard. ")
            emit.("Unheard.")
+           emit.(" ")
            send(owner, {:waiting, self()})
 
            receive do
@@ -44,6 +66,8 @@ defmodule AudioFlow.GraphCheckpointTest do
         plan.steps["tts"].adapter,
         {Function,
          run: fn text, emit ->
+           if String.trim(text) == "", do: raise("unexpected empty speech")
+
            if mode != :silent or text != "Héard. ",
              do: emit.(%Audio{data: <<0, 0, 0, 0>>, sample_rate: 16_000})
 
@@ -140,6 +164,25 @@ defmodule AudioFlow.GraphCheckpointTest do
 
       AudioFlow.stop_session(session)
     end
+  end
+
+  test "resampling before transcription does not count toward heard speech" do
+    session = start(:resampling)
+    input = %Audio{data: <<0, 0, 0, 0, 0, 0, 0, 0>>, sample_rate: 8_000}
+    {:ok, turn} = AudioFlow.submit(session, input)
+
+    assert_receive {AudioFlow, ^session, ^turn,
+                    {:audio, %Audio{sample_rate: 16_000, data: data}, "resample"}}
+
+    assert byte_size(data) == 16
+    assert_receive {:prompt, [%{content: "Hello"}]}
+    assert_receive {:waiting, _}
+    assert {:error, :invalid_playback_offset} = Output.acknowledge(session, turn, 250_001)
+    assert :ok = Output.acknowledge(session, turn, 125_000)
+    assert :ok = AudioFlow.cancel(session)
+
+    {:ok, _} = AudioFlow.submit(session, input)
+    assert_receive {:prompt, [%{content: "Hello"}, %{content: "Héard. "}, %{content: "Hello"}]}
   end
 
   test "failed graph turns roll back both staged state and generated history after acknowledged output" do
