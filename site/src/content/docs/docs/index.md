@@ -28,6 +28,8 @@ know which one it calls.
   embeddings, and BLIP captions, with [language choices](features/model-languages/).
 - **HTTP language models** through [ReqLLM](guides/http-inference/), for
   llama.cpp and cloud providers, with tool calls.
+- **Your own text agent** through the [Agent Client Protocol](guides/text-agents/):
+  any ACP agent answers voice turns, with its own tools and memory.
 - **Remote speech providers**: Deepgram, Cartesia, and ElevenLabs, and
   speech-to-speech sessions with OpenAI Realtime and Gemini Live
   ([providers](features/providers/)).

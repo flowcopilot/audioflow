@@ -1,8 +1,19 @@
 defmodule AudioFlow.OSProcess do
   @moduledoc false
 
+  # The child gets only PATH and the locale from this node. `:env` adds
+  # `{name, value}` pairs on top, such as an API key for that one child.
   def open(executable, args, options \\ []) do
-    env = Enum.map(cleared_env(), fn {key, nil} -> {String.to_charlist(key), false} end)
+    {extra, options} = Keyword.pop(options, :env, [])
+    extra = Map.new(extra, fn {key, value} -> {to_string(key), to_string(value)} end)
+
+    env =
+      Enum.map(Map.drop(cleared_env(), Map.keys(extra)), fn {key, nil} ->
+        {String.to_charlist(key), false}
+      end) ++
+        Enum.map(extra, fn {key, value} ->
+          {String.to_charlist(key), String.to_charlist(value)}
+        end)
 
     Port.open(
       {:spawn_executable, String.to_charlist(executable)},
