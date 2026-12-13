@@ -70,6 +70,7 @@ Guides:
 - [Conversation history](https://flowcopilot.github.io/audioflow/docs/guides/history/): keeping earlier turns in the prompt, with limits.
 - [Local models](https://flowcopilot.github.io/audioflow/docs/guides/local-models/): Whisper, Qwen3, Kokoro, and VITS as shared Nx services.
 - [HTTP language models](https://flowcopilot.github.io/audioflow/docs/guides/http-inference/): streaming replies from llama.cpp or any ReqLLM provider.
+- [Bring your own text agent](https://flowcopilot.github.io/audioflow/docs/guides/text-agents/): giving any Agent Client Protocol agent a voice.
 - [Images and embeddings](https://flowcopilot.github.io/audioflow/docs/guides/images/): CLIP and BERT embeddings, BLIP captions, and image turns.
 - [Video input](https://flowcopilot.github.io/audioflow/docs/guides/video/): reading H.264 frames from MP4 files or a camera source.
 - [Routing and workers](https://flowcopilot.github.io/audioflow/docs/guides/routing/): bounded workers, model routes, and inference on other nodes.

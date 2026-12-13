@@ -1,0 +1,172 @@
+#!/usr/bin/env elixir
+# Fake ACP agent for AudioFlow.ACP tests: newline-delimited JSON-RPC on stdio.
+# Usage: acp_agent [--loadable] [--version N]
+# Prompts by their text:
+#   "tool"    asks the client for fs/read_text_file, then for tool permission,
+#             and replies with what it got back.
+#   "hang"    sends one chunk, then waits for session/cancel.
+#   "fail"    answers the prompt with a JSON-RPC error.
+#   "silent"  ends the turn without text.
+#   other     "Turn N: you said TEXT. Bye." in small chunks.
+defmodule FakeAgent do
+  def main(args) do
+    # Agents print to stdout by mistake; the client must skip such lines.
+    IO.puts("fake agent starting")
+
+    version =
+      case Enum.drop_while(args, &(&1 != "--version")) do
+        [_, version | _] -> String.to_integer(version)
+        _ -> 1
+      end
+
+    loop(%{loadable: "--loadable" in args, version: version, turns: 0, session: nil})
+  end
+
+  defp loop(state) do
+    case read() do
+      nil -> :ok
+      message -> message |> handle(state) |> loop()
+    end
+  end
+
+  defp handle(%{"method" => "initialize", "id" => id}, state) do
+    reply(id, %{
+      protocolVersion: state.version,
+      agentCapabilities: %{loadSession: state.loadable},
+      agentInfo: %{name: "fake-agent", version: "1.0.0"},
+      authMethods: []
+    })
+
+    state
+  end
+
+  defp handle(%{"method" => "session/new", "id" => id, "params" => params}, state) do
+    true = is_binary(params["cwd"])
+    reply(id, %{sessionId: "sess_1"})
+    %{state | session: "sess_1"}
+  end
+
+  defp handle(%{"method" => "session/load", "id" => id, "params" => %{"sessionId" => sid}}, state) do
+    update(sid, %{sessionUpdate: "user_message_chunk", content: %{type: "text", text: "old"}})
+
+    update(sid, %{
+      sessionUpdate: "agent_message_chunk",
+      content: %{type: "text", text: "old reply"}
+    })
+
+    reply(id, %{})
+    %{state | session: sid, turns: 1}
+  end
+
+  defp handle(%{"method" => "session/prompt", "id" => id, "params" => params}, state) do
+    [%{"type" => "text", "text" => text}] = params["prompt"]
+    state = %{state | turns: state.turns + 1}
+    prompt(text, id, state)
+    state
+  end
+
+  defp handle(_message, state), do: state
+
+  defp prompt("tool", id, state) do
+    chunk(state, "Let me check", "m1")
+
+    update(state.session, %{
+      sessionUpdate: "tool_call",
+      toolCallId: "c1",
+      title: "Read",
+      kind: "read",
+      status: "pending"
+    })
+
+    send_line(%{
+      jsonrpc: "2.0",
+      id: 100,
+      method: "fs/read_text_file",
+      params: %{sessionId: state.session, path: "/etc/hosts"}
+    })
+
+    %{"id" => 100, "error" => %{"code" => code}} = read()
+
+    send_line(%{
+      jsonrpc: "2.0",
+      id: 101,
+      method: "session/request_permission",
+      params: %{
+        sessionId: state.session,
+        toolCall: %{toolCallId: "c1"},
+        options: [
+          %{optionId: "yes", name: "Allow", kind: "allow_once"},
+          %{optionId: "no", name: "Reject", kind: "reject_once"}
+        ]
+      }
+    })
+
+    %{"id" => 101, "result" => %{"outcome" => outcome}} = read()
+    answer = outcome["optionId"] || outcome["outcome"]
+    chunk(state, "Read failed #{code}, permission #{answer}.", "m2")
+    reply(id, %{stopReason: "end_turn"})
+  end
+
+  defp prompt("hang", id, state) do
+    chunk(state, "Thinking. ", "m1")
+    wait_cancel(state)
+    reply(id, %{stopReason: "cancelled"})
+  end
+
+  defp prompt("fail", id, _state),
+    do: send_line(%{jsonrpc: "2.0", id: id, error: %{code: -32_000, message: "boom"}})
+
+  defp prompt("silent", id, _state), do: reply(id, %{stopReason: "end_turn"})
+
+  defp prompt(text, id, state) do
+    "Turn #{state.turns}: you said #{text}. Bye."
+    |> String.codepoints()
+    |> Enum.chunk_every(3)
+    |> Enum.each(&chunk(state, Enum.join(&1), "m1"))
+
+    reply(id, %{stopReason: "end_turn"})
+  end
+
+  defp wait_cancel(state) do
+    case read() do
+      %{"method" => "session/cancel"} ->
+        :ok
+
+      %{"method" => "session/prompt", "id" => id} ->
+        raise "overlapping prompt #{id} in #{state.session}"
+
+      _ ->
+        wait_cancel(state)
+    end
+  end
+
+  defp chunk(state, text, message_id),
+    do:
+      update(state.session, %{
+        sessionUpdate: "agent_message_chunk",
+        messageId: message_id,
+        content: %{type: "text", text: text}
+      })
+
+  defp update(session, update),
+    do:
+      send_line(%{
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: %{sessionId: session, update: update}
+      })
+
+  defp reply(id, result), do: send_line(%{jsonrpc: "2.0", id: id, result: result})
+
+  defp send_line(message), do: IO.write([JSON.encode_to_iodata!(message), ?\n])
+
+  defp read do
+    case IO.read(:stdio, :line) do
+      :eof -> nil
+      {:error, _} -> nil
+      line -> JSON.decode!(line)
+    end
+  end
+end
+
+FakeAgent.main(System.argv())

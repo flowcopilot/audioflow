@@ -42,6 +42,7 @@ export default defineConfig({
             'docs/guides/history',
             'docs/guides/local-models',
             'docs/guides/http-inference',
+            'docs/guides/text-agents',
             'docs/guides/images',
             'docs/guides/video',
             'docs/guides/routing',
