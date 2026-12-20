@@ -115,4 +115,4 @@ Validation:
 
 ## License
 
-AudioFlow is licensed under the [Apache License 2.0](LICENSE).
+AudioFlow is licensed under the [Apache 2.0-NC License](LICENSE).
